@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh the Shield blocklists
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=shielddns
+Group=shielddns
+ExecStart=/usr/bin/node --max-old-space-size=256 /opt/shield-dns/update-lists.js
+StateDirectory=shield-dns
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

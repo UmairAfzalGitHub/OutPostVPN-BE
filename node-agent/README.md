@@ -17,9 +17,9 @@ Auth: `X-Agent-Secret: <AGENT_SECRET>` on every request (must equal
 
 | Method | Path | Body | Purpose |
 |---|---|---|---|
-| POST   | `/credentials` | `{ username, password, remainingBytes?, expiresAt? }` | upsert the EAP user; remember its quota/expiry for the sweep |
-| DELETE | `/credentials` | `{ username }` | delete the EAP user + RADIUS Disconnect (drops the live session) |
-| GET    | `/accounting`  | — | `{ sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp }] }` |
+| POST   | `/credentials` | `{ username, password, remainingBytes?, expiresAt?, shield? }` | upsert the EAP user; remember its quota/expiry for the sweep. Answers `{ success, shield }` |
+| DELETE | `/credentials` | `{ username }` | delete the EAP user + RADIUS Disconnect (drops the live session). Answers `{ success, blocked? }` |
+| GET    | `/accounting`  | — | `{ sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp, blocked? }] }` |
 
 - `remainingBytes: null` ⇒ unlimited (no byte enforcement). `expiresAt` is ISO-8601.
 - `/accounting` sums a username's `radacct` rows (a reconnect makes a second row),
@@ -46,7 +46,10 @@ Set through `EnvironmentFile=/etc/ikev2-node/agent.env` (root-only, `0600`), unq
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENT_SECRET` | — (required) | shared secret; = Render's `NODE_AGENT_SECRET` |
-| `RADIUS_DATABASE_URL` | — (required) | Postgres URL for the **`vpnagent`** role (read `radacct`, write `radcheck` — nothing else) |
+| `RADIUS_DATABASE_URL` | — (required) | Postgres URL for the **`vpnagent`** role (read `radacct`, write `radcheck`, and `radreply` where Shield is on — nothing else) |
+| `SHIELD_DNS` | — | the Shield resolver's address as tunnels reach it. Unset ⇒ no Shield, `radreply` untouched (runbook §A10) |
+| `SHIELD_CONTROL_URL` | `http://127.0.0.1:8081` | the resolver's local control port |
+| `AGENT_SHIELD_STATE_FILE` | next to `AGENT_STATE_FILE` | blocked-request totals, kept 48 h |
 | `DAE_SERVER` | `127.0.0.1:3799` | strongSwan's RADIUS Disconnect listener |
 | `DAE_SECRET` | — | must equal `dae { secret }` in `/etc/strongswan.d/zz-vpn.conf`. Unset ⇒ disconnects are skipped |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | — | when both set: HTTPS on `AGENT_TLS_PORT`, plain HTTP bound to `127.0.0.1` only |

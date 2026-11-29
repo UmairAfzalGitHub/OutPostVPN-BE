@@ -103,6 +103,12 @@ the node's publicly trusted Let's Encrypt certificate against system trust.
 
 `quota.usedBytes` counts **RX + TX combined** for the device across all nodes this period.
 
+**Shield.** Send `"shield": true` to ask for ad, tracker and malware blocking. It
+is granted to Premium devices only. The response's `"shield"` says whether this
+tunnel really has it: it is `false` for a free device, for a node without the
+filtering resolver, or while that resolver is down. The DNS change travels in the
+IKEv2 handshake, so switching Shield takes effect on the next connect.
+
 ### 2.4 `POST /v1/sessions/close`
 
 `{ "serverID": "gb-lon-01", "username": "u_4c61…" }` (token required) → `204`. Revokes the
@@ -134,6 +140,21 @@ Token required. The current period's usage split by **UTC day**, for the apps' c
   towards the next day.
 - Only byte totals per device per day are stored, and rows older than
   `USAGE_DAILY_RETENTION_DAYS` (default 62) are deleted. Reflect this in the privacy policy.
+
+### 2.5.2 `GET /v1/shield/stats`
+
+Requests Shield blocked for the calling device over the last seven UTC days,
+today included. Needs the device token (401 otherwise).
+
+```json
+{ "from": "2026-11-23", "to": "2026-11-29",
+  "totals": { "ads": 160, "trackers": 48, "malware": 6 },
+  "days": [ { "date": "2026-11-23", "ads": 0, "trackers": 0, "malware": 0 } ] }
+```
+
+Only counts are stored (`shield_daily`), never names. Rows older than
+`SHIELD_RETENTION_DAYS` (default 35) are pruned. The node reports running totals
+per credential with `/accounting`, and once more when a credential is removed.
 
 ### 2.6 `GET /v1/config`
 

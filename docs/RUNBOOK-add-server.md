@@ -36,6 +36,18 @@ droplet and verified with a real macOS IKEv2 client.
 **Adding a server = stand up the node (Half A), then register it in Postgres with
 a migration (Half B).**
 
+### Checklist for every new node
+
+- [ ] §1 droplet (1 GB) and DNS record
+- [ ] §A1–A4 base system, software, certificate, secrets
+- [ ] §A5 strongSwan · §A6 Postgres + FreeRADIUS · §A7 agent · §A8 NAT
+- [ ] §A9 health check
+- [ ] **§A10 Shield** (filtering DNS). Part of every node: without it the app tells
+      Premium users that Shield isn't available on that server
+- [ ] §B1–B4 register it and check the control plane reaches it
+- [ ] §D real client test, then Shield from the app (§B5)
+- [ ] Update the registry table below, including its Shield column
+
 ### What must be unique per node vs shared
 
 | Thing | Per node? | Example (London) |
@@ -51,13 +63,13 @@ a migration (Half B).**
 
 ### Registry — claim the next free ones (update this table in the same commit)
 
-| Server id | Hostname | Pool | Status |
-|---|---|---|---|
-| `gb-lon-01` | `lon.outposttechnologies.co` | `10.20.0.0/16` | **live (IKEv2)** |
-| `de-fra-01` | `fra.outposttechnologies.co` | `10.21.0.0/16` | to convert |
-| `sg-sin-01` | `sin.outposttechnologies.co` | `10.22.0.0/16` | to convert |
-| `us-nyc-01` | `nyc.outposttechnologies.co` | `10.23.0.0/16` | to convert |
-| — | — | `10.24.0.0/16`… | free |
+| Server id | Hostname | Pool | Status | Shield |
+|---|---|---|---|---|
+| `gb-lon-01` | `lon.outposttechnologies.co` | `10.20.0.0/16` | **live (IKEv2)** | installed |
+| `de-fra-01` | `fra.outposttechnologies.co` | `10.21.0.0/16` | to convert | to install |
+| `sg-sin-01` | `sin.outposttechnologies.co` | `10.22.0.0/16` | to convert | to install |
+| `us-nyc-01` | `nyc.outposttechnologies.co` | `10.23.0.0/16` | to convert | to install |
+| — | — | `10.24.0.0/16`… | free | — |
 
 ---
 
@@ -266,6 +278,9 @@ chmod 600 /etc/strongswan.d/zz-vpn.conf
 > (e.g. `AES_GCM_16-256/PRF_HMAC_SHA2_384/CURVE_25519` and `ESP:AES_GCM_16-256`).
 
 **The connection:**
+
+> The pool's `dns =` line below is **temporary**: §A10 (Shield) moves DNS to RADIUS
+> and removes it. Keep it until then, or tunnels get no DNS.
 
 ```bash
 cat > /etc/swanctl/conf.d/vpn.conf <<EOF
@@ -550,9 +565,104 @@ certbot certificates | grep -E "Domains|Expiry"                 # ~89 days
 ufw status | grep -E "^(22|80|500|4500|8443)"
 ```
 
-✅ **Half A is done.** (Converting a droplet that ran WireGuard? Do §C now.)
+✅ **The VPN node works.** Now add Shield (§A10). Half A is done after that.
+(Converting a droplet that ran WireGuard? Do §C too.)
 
 ---
+
+## A10. Shield (ad, tracker and malware blocking)
+
+**Do this on every node**, after §A9. It is also safe on a node already in service
+(back up `sites-available/default`, `vpn.conf`, the agent and `agent.env` first; live
+sessions stay connected). A node without it still works: the app just reports
+that Shield isn't available there. How it works:
+[`../shield-dns/README.md`](../shield-dns/README.md). Do the steps in this order;
+until step 3 is done, leave the `dns =` line in the strongSwan pool.
+
+The Mac commands need `NODE_IP` and `POOL` exported in that shell too (§1).
+
+**1. The resolver** *(Mac, then node)*. It downloads the three blocklists named in
+the README and refreshes them daily; it needs about 90 MB of memory.
+
+```bash
+ssh -i ~/.ssh/digitalocean_vpn_master root@$NODE_IP 'mkdir -p /root/shield-dns-src'
+scp -i ~/.ssh/digitalocean_vpn_master shield-dns/*.{js,sh,service,timer} root@$NODE_IP:/root/shield-dns-src/
+ssh -i ~/.ssh/digitalocean_vpn_master root@$NODE_IP "cd /root/shield-dns-src && POOL=$POOL sh install.sh"
+```
+
+On the node: `curl -s http://127.0.0.1:8081/health` shows `"ready":true`, and
+`dig +short @198.18.53.53 ad.doubleclick.net` prints `0.0.0.0`.
+
+**2. Let the agent write reply attributes** *(node)*:
+
+```bash
+sudo -u postgres psql -d radius -c "GRANT SELECT, INSERT, UPDATE, DELETE ON radreply TO vpnagent; GRANT USAGE, SELECT ON SEQUENCE radreply_id_seq TO vpnagent;"
+```
+
+**3. Hand out DNS through RADIUS** *(node)*. A pool's DNS servers are *added* to
+whatever RADIUS sends, so the pool must stop sending them, and FreeRADIUS must
+supply the default instead. In `/etc/freeradius/3.0/sites-available/default`,
+directly after the line `post-auth {`:
+
+```
+	# BEGIN shield-default-dns
+	# Tunnels without a radreply row (Shield off) get the public resolvers.
+	if (!&reply:MS-Primary-DNS-Server) {
+		update reply {
+			MS-Primary-DNS-Server := 1.1.1.1
+			MS-Secondary-DNS-Server := 1.0.0.1
+		}
+	}
+	# END shield-default-dns
+```
+
+```bash
+freeradius -XC | tail -1 && systemctl restart freeradius     # "Configuration appears to be OK"
+sed -i '/^    dns = 1\.1\.1\.1, 1\.0\.0\.1$/d' /etc/swanctl/conf.d/vpn.conf && swanctl --load-all
+```
+
+Check before going further: a login for a user with no `radreply` row must return
+`MS-Primary-DNS-Server = 1.1.1.1`, or **every tunnel on the node has no DNS**:
+
+```bash
+. /etc/ikev2-node/secrets.env
+sudo -u postgres psql -d radius -c "insert into radcheck (username, attribute, op, value) values ('zz_dns','Cleartext-Password',':=','zz_pw')"
+radtest zz_dns zz_pw 127.0.0.1 0 "$RADIUS_SECRET"
+sudo -u postgres psql -d radius -c "delete from radcheck where username='zz_dns'"
+```
+
+**4. Switch the agent on** *(node)*. The agent must be the current
+`node-agent/index.js` (a fresh install from §A7 is; otherwise copy it, §E). Add
+`SHIELD_DNS=198.18.53.53` to `/etc/ikev2-node/agent.env` on its own line, then:
+
+```bash
+systemctl restart vpn-agent-ikev2; sleep 3; systemctl is-active vpn-agent-ikev2
+```
+
+**5. Verify the whole chain** *(node)*:
+
+```bash
+. /etc/ikev2-node/secrets.env
+SEC=$(grep ^AGENT_SECRET= /etc/ikev2-node/agent.env | cut -d= -f2-)
+C="curl -s --cacert /opt/vpn-agent-ikev2/agent.crt -H X-Agent-Secret:$SEC -H Content-Type:application/json"
+$C -X POST https://127.0.0.1:8443/credentials -d '{"username":"u_shieldtest","password":"Test_pw-1","remainingBytes":1000,"expiresAt":"2030-01-01T00:00:00Z","shield":true}'; echo   # {"success":true,"shield":true}
+radtest u_shieldtest Test_pw-1 127.0.0.1 0 "$RADIUS_SECRET"      # MS-Primary-DNS-Server = 198.18.53.53, and no other DNS
+$C -X DELETE https://127.0.0.1:8443/credentials -d '{"username":"u_shieldtest"}'; echo              # {"success":true}
+for s in shield-dns shield-dns-update.timer; do printf "%-24s %s\n" $s "$(systemctl is-active $s)"; done
+ufw status | grep 198.18.53.53                                  # DNS allowed from the tunnel pool only
+```
+
+(A "DAE disconnect … failed" line in the agent log for this test user is expected:
+there is no live session to drop.)
+
+**To switch Shield off** on a node: remove `SHIELD_DNS` from `agent.env`, delete
+the rows (`delete from radreply`), and restart the agent. Tunnels then get the
+public resolvers from step 3, which stays in place.
+
+London was converted on 29 November 2026; its previous files are in
+`/root/shield-backup/`.
+
+✅ **Half A is done.**
 
 # HALF B — Register the node in the control plane *(Mac, this repo)*
 
@@ -564,11 +674,11 @@ code change). Converted droplet: it's already committed.
 
 ## B2. The migration
 
-Forward-only SQL in `db/migrations/NNN_description.sql` (next number: `015_…`).
+Forward-only SQL in `db/migrations/NNN_description.sql` (use the next free number in that folder).
 For a server row that already exists (every seeded city does):
 
 ```sql
--- db/migrations/015_activate_de_fra_01_ikev2.sql
+-- db/migrations/NNN_activate_de_fra_01_ikev2.sql
 UPDATE servers
 SET provisioner   = 'ikev2',
     endpoint      = 'fra.outposttechnologies.co',   -- HOSTNAME only, no :port
@@ -601,13 +711,13 @@ is set and `enabled`.
 ## B3. Deploy
 
 ```bash
-git add certs/$SERVER_ID-agent.crt db/migrations/015_*.sql docs/RUNBOOK-add-server.md
+git add certs/$SERVER_ID-agent.crt db/migrations/NNN_*.sql docs/RUNBOOK-add-server.md
 git commit -m "servers: activate $SERVER_ID (IKEv2)"
 git push
 ```
 
 Render redeploys and runs the migration at boot. In the deploy log look for
-`[db] ✓ 015_….sql`. If the deploy fails with `ECONNREFUSED …:5432` the database was
+`[db] ✓ NNN_….sql`. If the deploy fails with `ECONNREFUSED …:5432` the database was
 briefly down — the backend now retries for ~60 s, so just redeploy (Manual Deploy →
 Deploy latest commit). Update the registry table at the top of this file too.
 
@@ -632,6 +742,15 @@ And from your Mac, with the app key:
 curl -s https://nyx-edge.onrender.com/v1/servers -H 'X-API-Key: <API_KEY>' | grep -o '"id":"gb-lon-01"[^}]*'
 # expect endpoint = the hostname, "available":true
 ```
+
+---
+
+## B5. Check Shield from the app
+
+With a Premium device, connect to the new server: the shield on the Connected
+circle should be orange. Open `ad.doubleclick.net` in Safari (it should fail to
+load) and an ordinary site (it should load). Within about a minute the Shield
+screen's counts go up.
 
 ---
 
@@ -727,7 +846,11 @@ download past the cap — the agent drops it (`journalctl -u vpn-agent-ikev2` sh
 | Cert renewal | automatic (`certbot.timer`); hook reloads strongSwan; `certbot renew --dry-run` to test. Needs port 80 open |
 | Rotate the disconnect secret | new value in `secrets.env`, `agent.env`, and `zz-vpn.conf` (`dae { secret }`), then `systemctl restart strongswan vpn-agent-ikev2` |
 | Live sessions | `swanctl --list-sas` |
-| Logs | `journalctl -u strongswan -u vpn-agent-ikev2 -u freeradius -f` |
+| Logs | `journalctl -u strongswan -u vpn-agent-ikev2 -u freeradius -u shield-dns -f` |
+| Update the Shield resolver | `scp shield-dns/*.{js,sh,service,timer} root@<ip>:/root/shield-dns-src/ && ssh root@<ip> 'cd /root/shield-dns-src && POOL=<pool> sh install.sh'` (make the folder first) |
+| Refresh the blocklists now | `systemctl start shield-dns-update && journalctl -u shield-dns-update -n 5` |
+| Unblock a name | add it to `/var/lib/shield-dns/allow.txt` on the node (picked up within a minute) |
+| Shield health | `curl -s http://127.0.0.1:8081/health` |
 | Roll a node back out of rotation | `UPDATE servers SET enabled = false WHERE id = '<id>';` (Render DB shell) |
 | Resize | Droplet → Resize (CPU and RAM only keeps it reversible) |
 
@@ -798,9 +921,12 @@ a brand-new DNS name; query `@1.1.1.1`.
 Per node:   id, IP, hostname (cert SAN), pool 10.2N.0.0/16, agent cert (SAN = IP)
 Shared:     NODE_AGENT_SECRET (Render) = agent AGENT_SECRET, app X-API-Key
 Ports:      22/tcp world · 80/tcp world (cert) · 500/udp + 4500/udp world · 8443/tcp Render only
+            53 on 198.18.53.53, tunnel pool only (Shield)
 Node files: /etc/swanctl/conf.d/vpn.conf · /etc/strongswan.d/zz-vpn.conf · /etc/freeradius/3.0/
-            /etc/ikev2-node/{secrets.env,agent.env} · /opt/vpn-agent-ikev2/ · /etc/ufw/before.rules
+            /etc/ikev2-node/{secrets.env,agent.env,shield.env} · /opt/vpn-agent-ikev2/ · /etc/ufw/before.rules
+            /opt/shield-dns/ · /var/lib/shield-dns/ (blocklists)
 Services:   strongswan freeradius postgresql@16-main vpn-agent-ikev2 certbot.timer
-Repo:       certs/<id>-agent.crt · db/migrations/NNN_*.sql · node-agent/index.js
+            shield-dns shield-dns-update.timer
+Repo:       certs/<id>-agent.crt · db/migrations/NNN_*.sql · node-agent/index.js · shield-dns/
 Control plane: https://nyx-edge.onrender.com
 ```

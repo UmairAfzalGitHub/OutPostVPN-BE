@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { query } = require('../db/pool');
 const provisioner = require('./provisioner');
+const { recordFinal } = require('./shield');
 
 /**
  * IKEv2 session lifecycle (used by routes/sessions.js). Each connect mints a
@@ -43,9 +44,11 @@ function hashPassword(password) {
  * @param {object} args.device          device row
  * @param {object} args.server          server row (provisioner 'ikev2' | 'mock')
  * @param {number|null} args.remainingBytes  device's remaining allowance (null=unlimited)
- * @returns {Promise<{ session: object, eap: {username,password}, expiresAt: Date }>}
+ * @param {boolean} [args.shield]       ask the node to filter this tunnel's DNS
+ * @returns {Promise<{ session: object, eap: {username,password}, expiresAt: Date, shield: boolean }>}
+ *   `shield` is what the node actually applied.
  */
-async function createSession({ device, server, remainingBytes }) {
+async function createSession({ device, server, remainingBytes, shield = false }) {
   const { username, password } = generateCredentials();
   const expiresAt = new Date(Date.now() + CRED_TTL_SECONDS * 1000);
 
@@ -57,15 +60,23 @@ async function createSession({ device, server, remainingBytes }) {
   );
   const session = rows[0];
 
+  let provisioned;
   try {
-    await provisioner.addCredential({ server, username, password, remainingBytes, expiresAt });
+    provisioned = await provisioner.addCredential({
+      server, username, password, remainingBytes, expiresAt, shield,
+    });
   } catch (err) {
     // Roll back the row so we don't leak an un-provisioned credential.
     await query('DELETE FROM ikev2_sessions WHERE id = $1', [session.id]).catch(() => {});
     throw err;
   }
 
-  return { session, eap: { username, password }, expiresAt };
+  return {
+    session,
+    eap: { username, password },
+    expiresAt,
+    shield: shield && provisioned?.shield === true,
+  };
 }
 
 /**
@@ -75,7 +86,9 @@ async function createSession({ device, server, remainingBytes }) {
  */
 async function revokeByUsername({ server, username }) {
   try {
-    await provisioner.removeCredential({ server, username });
+    const removed = await provisioner.removeCredential({ server, username });
+    // The last Shield counts, which the next poll would be too late for.
+    await recordFinal(server.id, username, removed?.blocked);
   } catch (err) {
     console.error(`[ikev2] removeCredential failed (${server.id} ${username}): ${err.message}`);
   }
@@ -89,7 +102,7 @@ async function revokeByUsername({ server, username }) {
  * Build the client-facing connect payload for an IKEv2 session. The app feeds
  * these straight into NEVPNProtocolIKEv2 (iOS) / Ikev2VpnProfile (Android).
  */
-function toClientPayload({ server, eap, expiresAt, quota }) {
+function toClientPayload({ server, eap, expiresAt, quota, shield = false }) {
   return {
     protocol: 'ikev2',
     server: {
@@ -100,6 +113,7 @@ function toClientPayload({ server, eap, expiresAt, quota }) {
     },
     eap: { username: eap.username, password: eap.password },
     dns: server.dns,
+    shield,
     expiresAt: expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt,
     quota,
   };

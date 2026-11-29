@@ -36,6 +36,7 @@ function adapterFor(server) {
  * @param {number|null} args.remainingBytes  device's remaining monthly allowance
  *   (null = unlimited); the node enforces it with its own accounting sweep.
  * @param {Date|string|null} args.expiresAt  credential validity (connect-gate)
+ * @param {boolean} [args.shield]  filter this tunnel's DNS, if the node can
  */
 function addCredential(args) {
   return adapterFor(args.server).addCredential(args);

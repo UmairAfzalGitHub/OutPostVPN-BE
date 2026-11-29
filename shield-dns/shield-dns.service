@@ -1,0 +1,24 @@
+[Unit]
+Description=Shield filtering DNS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=shielddns
+Group=shielddns
+EnvironmentFile=/etc/ikev2-node/shield.env
+# The resolver's own address on loopback; tunnels reach it through IPsec.
+ExecStartPre=+/bin/sh -c 'ip addr replace ${SHIELD_BIND}/32 dev lo'
+ExecStart=/usr/bin/node --max-old-space-size=256 /opt/shield-dns/index.js
+Restart=always
+RestartSec=2
+StateDirectory=shield-dns
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -15,12 +15,20 @@
  *
  * Contract (matches services/provisioner/agent.js + services/usagePoller.js):
  *   Auth:   header `X-Agent-Secret: <AGENT_SECRET>` on every request.
- *   POST   /credentials  { username, password, remainingBytes?, expiresAt? }
+ *   POST   /credentials  { username, password, remainingBytes?, expiresAt?, shield? }
  *     -> upsert the EAP user in RADIUS; remember its quota/expiry for the sweep.
+ *        Answers { success, shield }: whether this tunnel will use Shield.
  *   DELETE /credentials  { username }
  *     -> delete the EAP user and CoA-disconnect any live SA.
+ *        Answers { success, blocked? }: the final Shield counts.
  *   GET    /accounting
- *     -> { sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp }] }
+ *     -> { sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp, blocked? }] }
+ *
+ * Shield (optional, on when SHIELD_DNS is set): a tunnel that asks for it is
+ * given the node's filtering resolver (shield-dns/) as its DNS server through a
+ * RADIUS reply attribute. The resolver counts blocked requests by tunnel
+ * address; this agent turns those into per-credential totals. No names are seen
+ * or kept here.
  *
  * Enforcement (RADIUS accounting + node-side sweep):
  *   IKEv2 has no in-kernel per-flow byte cutoff, so the cap is enforced from
@@ -35,6 +43,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
 const { execFileSync } = require('child_process');
 const { Pool } = require('pg');
 
@@ -58,6 +67,16 @@ const DAE_SECRET = process.env.DAE_SECRET || '';
 
 const SWEEP_INTERVAL_MS = Number(process.env.IKEV2_SWEEP_INTERVAL_MS || 15 * 1000);
 const STATE_FILE = process.env.AGENT_STATE_FILE || '/var/lib/vpn-agent-ikev2/creds.json';
+
+// Shield: the filtering resolver's address as tunnels reach it, and its local
+// control port. Unset SHIELD_DNS => this node has no Shield and radreply is left alone.
+const SHIELD_DNS = process.env.SHIELD_DNS || '';
+const SHIELD_CONTROL_URL = process.env.SHIELD_CONTROL_URL || 'http://127.0.0.1:8081';
+const SHIELD_STATE_FILE =
+  process.env.AGENT_SHIELD_STATE_FILE || path.join(path.dirname(STATE_FILE), 'blocked.json');
+// Longer than a credential lives, so the control plane can always read the totals.
+const SHIELD_KEEP_MS = 48 * 60 * 60 * 1000;
+const SHIELD_CATEGORIES = ['ads', 'trackers', 'malware'];
 
 // ---- validation ------------------------------------------------------------
 // Our control plane mints usernames like `u_<24 hex>`, but accept any safe EAP
@@ -97,7 +116,7 @@ async function radQuery(text, params) {
  * exclusion constraint matching the ON CONFLICT specification"). Replace the row
  * in one transaction instead — no schema change needed on the node.
  */
-async function radUpsertUser(username, password) {
+async function radUpsertUser(username, password, shield) {
   if (!radius) throw new Error('RADIUS_DATABASE_URL not configured');
   const client = await radius.connect();
   try {
@@ -111,6 +130,17 @@ async function radUpsertUser(username, password) {
        VALUES ($1, 'Cleartext-Password', ':=', $2)`,
       [username, password],
     );
+    if (SHIELD_DNS) {
+      await client.query(`DELETE FROM radreply WHERE username = $1`, [username]);
+      // Without this row FreeRADIUS hands out the public resolvers (see the runbook).
+      if (shield) {
+        await client.query(
+          `INSERT INTO radreply (username, attribute, op, value)
+           VALUES ($1, 'MS-Primary-DNS-Server', ':=', $2)`,
+          [username, SHIELD_DNS],
+        );
+      }
+    }
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -122,6 +152,7 @@ async function radUpsertUser(username, password) {
 
 async function radDeleteUser(username) {
   await radQuery('DELETE FROM radcheck WHERE username = $1', [username]);
+  if (SHIELD_DNS) await radQuery('DELETE FROM radreply WHERE username = $1', [username]);
 }
 
 /**
@@ -216,8 +247,123 @@ function loadState() {
   }
 }
 
+// ---- Shield ----------------------------------------------------------------
+// username -> { ads, trackers, malware, at(ms) }, mirrored to SHIELD_STATE_FILE.
+const blocked = new Map();
+
+/** A small request to the resolver's control port. */
+function shieldRequest(method, route) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(new URL(route, SHIELD_CONTROL_URL), { method, timeout: 2000 }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => {
+        if (res.statusCode !== 200) return reject(new Error(`resolver answered ${res.statusCode}`));
+        try {
+          return resolve(JSON.parse(body));
+        } catch (err) {
+          return reject(err);
+        }
+      });
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('resolver timed out')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Whether a new tunnel can be pointed at the resolver. If it is down the tunnel
+ * connects with ordinary DNS instead of having no DNS at all.
+ */
+async function shieldReady() {
+  if (!SHIELD_DNS) return false;
+  try {
+    await shieldRequest('GET', '/health');
+    return true;
+  } catch (err) {
+    console.error(`[ikev2-agent] shield unavailable: ${err.message}`);
+    return false;
+  }
+}
+
+function blockedTotals(username) {
+  const entry = blocked.get(username);
+  if (!entry) return undefined;
+  return { ads: entry.ads, trackers: entry.trackers, malware: entry.malware };
+}
+
+// Counts collected from the resolver but not yet matched to a credential.
+let unmatched = new Map(); // ip -> { ads, trackers, malware }
+
+async function collectOnce() {
+  const { clients } = await shieldRequest('POST', '/drain');
+  for (const [ip, counts] of Object.entries(clients || {})) {
+    const entry = unmatched.get(ip) || { ads: 0, trackers: 0, malware: 0 };
+    for (const c of SHIELD_CATEGORIES) entry[c] += Number(counts[c]) || 0;
+    unmatched.set(ip, entry);
+  }
+  if (!unmatched.size) return;
+
+  // An address belongs to whoever was given it most recently.
+  const { rows } = await radQuery(
+    `SELECT DISTINCT ON (framedipaddress) host(framedipaddress) AS ip, username
+       FROM radacct
+      WHERE host(framedipaddress) = ANY($1)
+      ORDER BY framedipaddress, acctstarttime DESC`,
+    [Array.from(unmatched.keys())],
+  );
+  const now = Date.now();
+  for (const { ip, username } of rows) {
+    const counts = unmatched.get(ip);
+    if (!counts) continue;
+    const entry = blocked.get(username) || { ads: 0, trackers: 0, malware: 0 };
+    for (const c of SHIELD_CATEGORIES) entry[c] += counts[c];
+    entry.at = now;
+    blocked.set(username, entry);
+  }
+  unmatched = new Map(); // an address with no accounting record can't be credited
+  for (const [username, entry] of blocked) {
+    if (now - entry.at > SHIELD_KEEP_MS) blocked.delete(username);
+  }
+  saveBlocked();
+}
+
+// One collection at a time, so nothing is credited twice.
+let collecting = Promise.resolve();
+
+/** Bring the totals up to date. Best-effort: usage and sessions never depend on it. */
+function collectShield() {
+  if (!SHIELD_DNS) return Promise.resolve();
+  collecting = collecting
+    .then(collectOnce)
+    .catch((err) => console.error(`[ikev2-agent] shield counts failed: ${err.message}`));
+  return collecting;
+}
+
+function saveBlocked() {
+  try {
+    fs.mkdirSync(path.dirname(SHIELD_STATE_FILE), { recursive: true });
+    fs.writeFileSync(SHIELD_STATE_FILE, JSON.stringify(Object.fromEntries(blocked)), { mode: 0o600 });
+  } catch (err) {
+    console.error(`[ikev2-agent] saving shield counts failed: ${err.message}`);
+  }
+}
+
+function loadBlocked() {
+  try {
+    for (const [u, v] of Object.entries(JSON.parse(fs.readFileSync(SHIELD_STATE_FILE, 'utf8')))) {
+      if (v && typeof v === 'object') blocked.set(u, v);
+    }
+  } catch (err) {
+    // nothing saved yet
+  }
+}
+
 // ---- periodic sweep: expiry + quota enforcement ---------------------------
 async function sweepOnce() {
+  await collectShield();
   if (!creds.size) return;
   let usage;
   try {
@@ -283,10 +429,11 @@ app.post('/credentials', async (req, res) => {
   }
 
   try {
-    await radUpsertUser(username, password);
+    const shield = req.body.shield === true && (await shieldReady());
+    await radUpsertUser(username, password, shield);
     creds.set(username, { remainingBytes: quotaBytes, expiresAt: expiresMs });
     saveState();
-    return res.json({ success: true });
+    return res.json({ success: true, shield });
   } catch (err) {
     console.error(`[ikev2-agent] add credential failed: ${err.message}`);
     return res.status(500).json({ error: 'radius upsert failed' });
@@ -302,7 +449,8 @@ app.delete('/credentials', async (req, res) => {
     daeDisconnect(username); // drop any live SA
     creds.delete(username);
     saveState();
-    return res.json({ success: true });
+    await collectShield();
+    return res.json({ success: true, blocked: blockedTotals(username) });
   } catch (err) {
     console.error(`[ikev2-agent] remove credential failed: ${err.message}`);
     return res.status(500).json({ error: 'radius delete failed' });
@@ -312,7 +460,8 @@ app.delete('/credentials', async (req, res) => {
 // ---- accounting (polled by the control plane) ------------------------------
 app.get('/accounting', async (_req, res) => {
   try {
-    const sessions = await radAccounting();
+    await collectShield();
+    const sessions = (await radAccounting()).map((s) => ({ ...s, blocked: blockedTotals(s.username) }));
     return res.json({ sessions });
   } catch (err) {
     console.error(`[ikev2-agent] accounting failed: ${err.message}`);
@@ -322,6 +471,7 @@ app.get('/accounting', async (_req, res) => {
 
 // ---- boot ------------------------------------------------------------------
 loadState();
+loadBlocked();
 const sweepHandle = setInterval(() => {
   sweepOnce().catch((err) => console.error(`[ikev2-agent] sweep failed: ${err.message}`));
 }, SWEEP_INTERVAL_MS);

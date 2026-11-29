@@ -288,6 +288,7 @@ erDiagram
 | 500 | UDP | the world | IKE |
 | 4500 | UDP | the world | IKE NAT-T / ESP-in-UDP |
 | 8443 | TCP | Render's outbound ranges only | node agent (control path) |
+| 53 on `198.18.53.53` | UDP + TCP | the tunnel pool only | Shield filtering DNS ([`../shield-dns/`](../shield-dns/README.md)) |
 | 80 | TCP | the world | Let's Encrypt issuance/renewal |
 | 22 | TCP | you | SSH admin |
 | 127.0.0.1 only | — | local | Postgres 5432, FreeRADIUS 1812/1813, strongSwan DAE 3799, agent HTTP 8080 |

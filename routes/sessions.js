@@ -39,7 +39,11 @@ async function deviceFromToken(req) {
 }
 
 /**
- * POST /v1/sessions — open an IKEv2 session on a server. Body: { serverID }.
+ * POST /v1/sessions — open an IKEv2 session on a server. Body: { serverID, shield? }.
+ *
+ * `shield: true` asks for ad, tracker and malware blocking, a Premium feature.
+ * The response's `shield` says whether this tunnel really has it: false for a
+ * free device, or a node without the filtering resolver (or with it down).
  *
  * Mints a short-lived EAP-MSCHAPv2 credential, provisions it on the node's
  * RADIUS (armed with the device's REMAINING bytes) and returns the IKEv2
@@ -49,7 +53,7 @@ async function deviceFromToken(req) {
 router.post(
   '/',
   asyncHandler(async (req, res) => {
-    const { serverID } = req.body || {};
+    const { serverID, shield } = req.body || {};
     if (!serverID) {
       return res.status(400).json({ error: 'serverID is required' });
     }
@@ -74,12 +78,16 @@ router.post(
     }
 
     try {
-      const { eap, expiresAt } = await ikev2.createSession({
+      const session = await ikev2.createSession({
         device,
         server,
         remainingBytes: remainingFromQuota(quota),
+        shield: shield === true && isPremium(device),
       });
-      return res.json(ikev2.toClientPayload({ server, eap, expiresAt, quota }));
+      const { eap, expiresAt } = session;
+      return res.json(
+        ikev2.toClientPayload({ server, eap, expiresAt, quota, shield: session.shield }),
+      );
     } catch (err) {
       console.error(
         `[sessions] createSession failed for ${serverID} (agent_url=${server.agent_url}): ` +

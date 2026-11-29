@@ -14,7 +14,7 @@ async function addCredential({ server, username, remainingBytes, expiresAt }) {
       (remainingBytes == null ? '(unlimited)' : `quota=${remainingBytes}B`) +
       (expiresAt ? ` expires=${expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt}` : ''),
   );
-  return { ok: true, mock: true };
+  return { ok: true, mock: true, shield: false }; // no node, nothing to filter
 }
 
 async function removeCredential({ server, username }) {

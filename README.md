@@ -19,6 +19,7 @@ never touches this service.
 - [`docs/RUNBOOK-add-server.md`](docs/RUNBOOK-add-server.md) — **step-by-step: add or convert a
   node** (every command, with verification and the gotchas we hit).
 - [`node-agent/README.md`](node-agent/README.md) — the node agent's contract and configuration.
+- [`shield-dns/README.md`](shield-dns/README.md) — Shield: the node's filtering DNS.
 - [`docs/IKEV2-MIGRATION.md`](docs/IKEV2-MIGRATION.md) — the WireGuard → IKEv2 plan (historical).
 
 ## Quick start (local)
@@ -61,6 +62,7 @@ Only rows with `provisioner='ikev2'`, an `agent_url` and `enabled` are connectab
 | POST | `/sessions/close` | Revoke the credential (device token required, ownership-checked). |
 | GET  | `/usage` | Current `quota` for the device (device token required). |
 | GET  | `/usage/daily` | This period's usage per UTC day, for the apps' chart (device token required). |
+| GET  | `/shield/stats` | Requests Shield blocked in the last 7 days (device token required). |
 | GET  | `/config` | Terms/privacy URLs, min version, DNS, `freePlan`/`premiumPlan`. |
 | POST | `/devices/subscription` | Self-declare premium after an App Store purchase. |
 
@@ -80,6 +82,10 @@ Cloudflare DNS record, get a Let's Encrypt certificate, install strongSwan + Fre
 agent, then register the node with a migration and push. Each node needs its own **hostname**
 (the apps validate a publicly trusted certificate), **virtual-IP pool** and **agent certificate**
 (`certs/<id>-agent.crt`).
+
+**Every node also gets Shield** (runbook §A10): the filtering DNS in [`shield-dns/`](shield-dns/),
+a `radreply` grant, the default-DNS block in FreeRADIUS, and `SHIELD_DNS` in the agent's
+environment. The runbook starts with a checklist.
 
 ## Operational notes / TODO
 
@@ -113,6 +119,10 @@ agent, then register the node with a migration and push. Each node needs its own
       Android restricts its profile to AES-GCM / AES-CBC + SHA-2. London is done — **apply the same
       `proposals` / `esp_proposals` (runbook §A5) to each node you convert**; confirm what a client got
       with `swanctl --list-sas`. (Android is not yet verified on a real device.)
+- [x] Shield installed on London (29 November 2026). Install it on each node as it is converted
+      (runbook §A10).
+- [ ] Shield: verify on a real iPhone; consider a wider ad/tracker list (the current ones caught 27 of
+      44 common domains).
 - [ ] Prune node `radacct` + shorten backend session retention so the "no logs" wording in the apps is accurate.
 - [ ] Set `AppStoreLink.appID` in the iOS app once there is a store listing (the forced-update button).
 
@@ -121,11 +131,12 @@ agent, then register the node with a migration and push. Each node needs its own
 ```
 server.js                 app wiring, health, boot (waits for the DB, runs migrations)
 db/                       pool, forward-only migrations, schema + seed
-routes/                   servers, sessions, devices, usage, config
+routes/                   servers, sessions, devices, usage, shield, config
 services/                 quota ledger, device identity, IKEv2 session lifecycle,
                           usage poller, reaper, provisioner/ (agent + mock)
 middleware/               X-API-Key gate, device token, async wrapper
 node-agent/               the agent that runs ON each node (strongSwan + FreeRADIUS)
+shield-dns/               the filtering DNS resolver for Shield, also on the node
 certs/                    each node agent's PUBLIC self-signed cert (pinned by the control plane)
 docs/                     architecture, backend reference, add-a-node runbook
 ```

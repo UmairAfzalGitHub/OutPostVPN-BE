@@ -3,6 +3,7 @@
 const { query } = require('../db/pool');
 const provisioner = require('./provisioner');
 const { pruneDailyUsage, RETENTION_DAYS } = require('./dailyUsage');
+const shield = require('./shield');
 
 /**
  * Session reaping. A device can vanish without calling /sessions/close (app
@@ -57,6 +58,10 @@ function startReaper() {
     pruneDailyUsage()
       .then((n) => n && console.log(`[reaper] pruned ${n} daily usage row(s) older than ${RETENTION_DAYS}d`))
       .catch((err) => console.error('[reaper] daily usage prune failed:', err.message));
+    shield
+      .pruneShield()
+      .then((n) => n && console.log(`[reaper] pruned ${n} Shield row(s) older than ${shield.RETENTION_DAYS}d`))
+      .catch((err) => console.error('[reaper] Shield prune failed:', err.message));
   }, everyMs);
   handle.unref?.();
   console.log(`[reaper] started — TTL ${TTL_MINUTES}m, every ${Math.round(everyMs / 1000)}s`);

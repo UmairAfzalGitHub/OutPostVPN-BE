@@ -5,6 +5,7 @@ const { addUsage, quotaFor, isExhausted } = require('./quota');
 const provisioner = require('./provisioner');
 const { getById } = require('./devices');
 const ikev2 = require('./ikev2');
+const { recordBlocked } = require('./shield');
 
 /**
  * Usage poller. Node agents expose a PULL endpoint (`GET /accounting`, the
@@ -57,6 +58,7 @@ async function ingestServer(server) {
       const dTx = tx >= prevTx ? tx - prevTx : tx;
 
       await addUsage(sess.device_id, dRx + dTx, client);
+      await recordBlocked(client, sess, s.blocked);
       await client.query(
         `UPDATE ikev2_sessions SET last_sample_rx = $1, last_sample_tx = $2,
            assigned_ip = COALESCE($3, assigned_ip),

@@ -7,11 +7,13 @@
  *
  * Contract the node agent must implement (see node-agent/README.md):
  *   POST   {agent_url}/credentials  -> add/refresh an EAP user, arm its quota
- *     body: { username, password, remainingBytes, expiresAt }
+ *     body: { username, password, remainingBytes, expiresAt, shield }
+ *     -> { success, shield }  (shield: the tunnel will use the filtering DNS)
  *   DELETE {agent_url}/credentials  -> remove the EAP user + CoA-disconnect it
  *     body: { username }
+ *     -> { success, blocked? }  (final Shield counts)
  *   GET    {agent_url}/accounting   -> RADIUS accounting snapshot
- *     -> { sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp }] }
+ *     -> { sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp, blocked? }] }
  *
  * Auth: header `X-Agent-Secret: <NODE_AGENT_SECRET>` (shared with every node
  * agent). The node's self-signed TLS cert is trusted via certs/*.crt
@@ -43,13 +45,14 @@ async function call(server, method, path, body) {
   return res.data ?? { ok: true };
 }
 
-async function addCredential({ server, username, password, remainingBytes, expiresAt }) {
+async function addCredential({ server, username, password, remainingBytes, expiresAt, shield }) {
   return call(server, 'POST', '/credentials', {
     username,
     password,
     // null => unlimited (premium); the agent arms no byte quota in that case.
     remainingBytes: remainingBytes == null ? null : Math.round(remainingBytes),
     expiresAt: expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt || null,
+    shield: shield === true,
   });
 }
 
