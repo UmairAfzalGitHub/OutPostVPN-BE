@@ -205,6 +205,7 @@ erDiagram
     servers ||--o{ ikev2_sessions : hosts
     devices ||--o{ ikev2_sessions : owns
     devices ||--o{ usage_counters : accrues
+    devices ||--o{ usage_daily : "accrues per day"
 
     servers {
         text id PK
@@ -241,9 +242,16 @@ erDiagram
         date period_start
         bigint used_bytes
     }
+    usage_daily {
+        uuid device_id FK
+        date day "UTC"
+        bigint used_bytes
+    }
 ```
 
 - `usage_counters` is keyed `(device_id, period_start)` — one row per device per month.
+- `usage_daily` is keyed `(device_id, day)` — the same bytes split by day for the apps' chart,
+  pruned after `USAGE_DAILY_RETENTION_DAYS`.
 - Each node also has its own small Postgres (`radcheck`, `radacct`) — separate from this one.
 
 ---

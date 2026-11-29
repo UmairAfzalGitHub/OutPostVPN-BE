@@ -35,8 +35,8 @@ function isPremiumActive(device) {
  * Bytes this device has used in the current period (0 if no row yet).
  * @param {string} deviceId
  */
-async function usedBytesThisPeriod(deviceId) {
-  const key = periodKey(currentPeriodStart());
+async function usedBytesThisPeriod(deviceId, now = new Date()) {
+  const key = periodKey(currentPeriodStart(now));
   const { rows } = await query(
     'SELECT used_bytes FROM usage_counters WHERE device_id = $1 AND period_start = $2',
     [deviceId, key],
@@ -101,21 +101,31 @@ async function quotaFor(device) {
 }
 
 /**
- * Add a positive byte delta to a device's current-period counter, creating the
- * period row on first use. Called when a node agent reports RX+TX deltas.
+ * Add a positive byte delta to a device's current-period counter and to today's
+ * daily record, creating the rows on first use. Called when a node agent reports
+ * RX+TX deltas.
+ *
+ * One statement, so the monthly ledger and the daily split can't drift apart
+ * even when the caller isn't inside a transaction.
  * @param {string} deviceId
  * @param {number} deltaBytes  non-negative
  */
-async function addUsage(deviceId, deltaBytes, client = pool) {
+async function addUsage(deviceId, deltaBytes, client = pool, now = new Date()) {
   if (!deltaBytes || deltaBytes <= 0) return;
-  const key = periodKey(currentPeriodStart());
   await client.query(
-    `INSERT INTO usage_counters (device_id, period_start, used_bytes, updated_at)
-     VALUES ($1, $2, $3, now())
-     ON CONFLICT (device_id, period_start)
-     DO UPDATE SET used_bytes = usage_counters.used_bytes + EXCLUDED.used_bytes,
+    `WITH monthly AS (
+       INSERT INTO usage_counters (device_id, period_start, used_bytes, updated_at)
+       VALUES ($1, $2, $4, now())
+       ON CONFLICT (device_id, period_start)
+       DO UPDATE SET used_bytes = usage_counters.used_bytes + EXCLUDED.used_bytes,
+                     updated_at = now()
+     )
+     INSERT INTO usage_daily (device_id, day, used_bytes, updated_at)
+     VALUES ($1, $3, $4, now())
+     ON CONFLICT (device_id, day)
+     DO UPDATE SET used_bytes = usage_daily.used_bytes + EXCLUDED.used_bytes,
                    updated_at = now()`,
-    [deviceId, key, Math.round(deltaBytes)],
+    [deviceId, periodKey(currentPeriodStart(now)), periodKey(now), Math.round(deltaBytes)],
   );
 }
 

@@ -20,7 +20,7 @@ responses**, camelCase.
   EAP-MSCHAPv2 credential, provisions it on the node, returns the IKEv2 coordinates.
 - ✅ `POST /v1/sessions/close` — token required, ownership-checked, idempotent.
 - ✅ `POST /v1/devices` (+ `/subscription`, dev-only `/premium` and `/quota`),
-  `GET /v1/usage`, `GET /v1/config`.
+  `GET /v1/usage`, `GET /v1/usage/daily`, `GET /v1/config`.
 - ✅ Quota **ledger** in Postgres (per-device monthly RX+TX), usage poller, stale-session reaper.
 - ✅ Node agent + strongSwan + FreeRADIUS; **London (`gb-lon-01`) is live**, verified with a
   real IKEv2 client (auth, accounting, quota cutoff).
@@ -112,6 +112,28 @@ device's own session; always answers 204 so it leaks nothing about other session
 ### 2.5 `GET /v1/usage`
 
 Token required. Returns the same `quota` shape as `/sessions`. 401 on a missing/stale token.
+
+### 2.5.1 `GET /v1/usage/daily`
+
+Token required. The current period's usage split by **UTC day**, for the apps' chart.
+
+```json
+{ "periodStart": "2026-11-01", "resetsAt": "2026-12-01T00:00:00.000Z",
+  "today": "2026-11-29", "trackedFrom": "2026-11-27",
+  "days": [ { "date": "2026-11-27", "bytes": 52428800 },
+            { "date": "2026-11-28", "bytes": 0 },
+            { "date": "2026-11-29", "bytes": 13107200 } ],
+  "untrackedBytes": 314572800 }
+```
+
+- `days` runs from `trackedFrom` to `today` with zeros filled in. `trackedFrom` is the later
+  of `periodStart` and the day daily tracking was deployed.
+- `untrackedBytes` is this period's usage with no daily record (from before tracking began).
+  `sum(days) + untrackedBytes` equals `usedBytes` from `/usage`.
+- Usage lands on the day the poller recorded it, so traffic just before midnight UTC can count
+  towards the next day.
+- Only byte totals per device per day are stored, and rows older than
+  `USAGE_DAILY_RETENTION_DAYS` (default 62) are deleted. Reflect this in the privacy policy.
 
 ### 2.6 `GET /v1/config`
 

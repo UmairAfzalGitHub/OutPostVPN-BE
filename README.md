@@ -60,6 +60,7 @@ Only rows with `provisioner='ikev2'`, an `agent_url` and `enabled` are connectab
 | POST | `/sessions` | Mint an EAP credential; returns IKEv2 coordinates + `quota` (device token required). |
 | POST | `/sessions/close` | Revoke the credential (device token required, ownership-checked). |
 | GET  | `/usage` | Current `quota` for the device (device token required). |
+| GET  | `/usage/daily` | This period's usage per UTC day, for the apps' chart (device token required). |
 | GET  | `/config` | Terms/privacy URLs, min version, DNS, `freePlan`/`premiumPlan`. |
 | POST | `/devices/subscription` | Self-declare premium after an App Store purchase. |
 

@@ -2,6 +2,7 @@
 
 const { query } = require('../db/pool');
 const provisioner = require('./provisioner');
+const { pruneDailyUsage, RETENTION_DAYS } = require('./dailyUsage');
 
 /**
  * Session reaping. A device can vanish without calling /sessions/close (app
@@ -53,6 +54,9 @@ function startReaper() {
   const everyMs = Number(process.env.REAPER_INTERVAL_MS || 5 * 60 * 1000);
   const handle = setInterval(() => {
     reapSessions().catch((err) => console.error('[reaper] pass failed:', err.message));
+    pruneDailyUsage()
+      .then((n) => n && console.log(`[reaper] pruned ${n} daily usage row(s) older than ${RETENTION_DAYS}d`))
+      .catch((err) => console.error('[reaper] daily usage prune failed:', err.message));
   }, everyMs);
   handle.unref?.();
   console.log(`[reaper] started — TTL ${TTL_MINUTES}m, every ${Math.round(everyMs / 1000)}s`);

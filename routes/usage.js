@@ -3,6 +3,7 @@
 const express = require('express');
 const { getById } = require('../services/devices');
 const { quotaFor } = require('../services/quota');
+const { dailyUsage } = require('../services/dailyUsage');
 const { asyncHandler } = require('../middleware/asyncHandler');
 
 const router = express.Router();
@@ -22,6 +23,20 @@ router.get(
     if (!device) return res.status(401).json({ error: 'Device token required' });
 
     return res.json(await quotaFor(device));
+  }),
+);
+
+/**
+ * GET /v1/usage/daily — this period's usage split by UTC day, for the apps'
+ * chart. Same device-token rule as above.
+ */
+router.get(
+  '/daily',
+  asyncHandler(async (req, res) => {
+    const device = req.device && req.device.id ? await getById(req.device.id) : null;
+    if (!device) return res.status(401).json({ error: 'Device token required' });
+
+    return res.json(await dailyUsage(device.id));
   }),
 );
 
