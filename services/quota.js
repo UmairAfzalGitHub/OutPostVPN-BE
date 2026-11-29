@@ -45,6 +45,19 @@ async function usedBytesThisPeriod(deviceId, now = new Date()) {
 }
 
 /**
+ * The device's monthly cap in bytes, or null when it has none. The dev-only
+ * per-device override wins over the plan.
+ */
+function monthlyLimit(device) {
+  if (device && device.quota_override_bytes != null) {
+    const override = Number(device.quota_override_bytes);
+    if (Number.isFinite(override)) return Math.max(0, override);
+  }
+  const plan = isPremiumActive(device) ? premiumPlan() : freePlan();
+  return plan.unlimited ? null : plan.limitBytes;
+}
+
+/**
  * Build the `quota` snapshot returned by /sessions and /usage.
  * @param {object} device  a row from `devices`
  * @returns {Promise<object>} matches the client's Quota shape
@@ -55,27 +68,9 @@ async function quotaFor(device) {
   const used = await usedBytesThisPeriod(device.id);
   const resetsAt = nextPeriodStart().toISOString();
 
-  // Dev-only per-device override: a fixed monthly cap wins over the plan (even
-  // over an unlimited premium plan), so a developer can force near-cap /
-  // exhausted states on demand. NULL ⇒ no override, fall through to the plan.
-  const override =
-    device && device.quota_override_bytes != null
-      ? Number(device.quota_override_bytes)
-      : null;
-  if (override != null && Number.isFinite(override)) {
-    const limit = Math.max(0, override);
-    return {
-      isPremium: premium,
-      unlimited: false,
-      limitBytes: limit,
-      usedBytes: used,
-      remainingBytes: Math.max(0, limit - used),
-      period: plan.period,
-      resetsAt,
-    };
-  }
+  const limit = monthlyLimit(device);
 
-  if (plan.unlimited) {
+  if (limit == null) {
     return {
       // `isPremium` tells the client the tier regardless of the cap — premium is
       // now a metered plan (10 GB), so `unlimited` alone no longer means premium.
@@ -87,14 +82,18 @@ async function quotaFor(device) {
     };
   }
 
-  const limit = plan.limitBytes;
-  const remaining = Math.max(0, limit - used);
+  // Bonus data (invites) is spent after the month's allowance, so it adds to what
+  // remains. While there is some, `limitBytes` is the whole of what can be used,
+  // keeping "used of limit" and "remaining" consistent for the apps.
+  const bonus = Number(device.bonus_bytes) || 0;
+  const remaining = Math.max(0, limit - used) + bonus;
   return {
     isPremium: premium,
     unlimited: false,
-    limitBytes: limit,
+    limitBytes: bonus > 0 ? used + remaining : limit,
     usedBytes: used,
     remainingBytes: remaining,
+    bonusBytes: bonus,
     period: plan.period,
     resetsAt,
   };
@@ -102,30 +101,41 @@ async function quotaFor(device) {
 
 /**
  * Add a positive byte delta to a device's current-period counter and to today's
- * daily record, creating the rows on first use. Called when a node agent reports
- * RX+TX deltas.
+ * daily record, creating the rows on first use, and spend bonus data for any
+ * part beyond the month's allowance. Called when a node agent reports RX+TX
+ * deltas.
  *
- * One statement, so the monthly ledger and the daily split can't drift apart
- * even when the caller isn't inside a transaction.
+ * One statement, so the monthly ledger, the daily split and the bonus balance
+ * can't drift apart even when the caller isn't inside a transaction.
  * @param {string} deviceId
  * @param {number} deltaBytes  non-negative
  */
 async function addUsage(deviceId, deltaBytes, client = pool, now = new Date()) {
   if (!deltaBytes || deltaBytes <= 0) return;
+  const { rows } = await client.query('SELECT * FROM devices WHERE id = $1', [deviceId]);
+  const limit = rows.length ? monthlyLimit(rows[0]) : null;
   await client.query(
     `WITH monthly AS (
        INSERT INTO usage_counters (device_id, period_start, used_bytes, updated_at)
-       VALUES ($1, $2, $4, now())
+       VALUES ($1, $2, $4::bigint, now())
        ON CONFLICT (device_id, period_start)
        DO UPDATE SET used_bytes = usage_counters.used_bytes + EXCLUDED.used_bytes,
                      updated_at = now()
+       RETURNING used_bytes
+     ),
+     bonus AS (
+       UPDATE devices d
+          SET bonus_bytes = GREATEST(0, d.bonus_bytes
+                - GREATEST(0, m.used_bytes - GREATEST(m.used_bytes - $4::bigint, $5::bigint)))
+         FROM monthly m
+        WHERE d.id = $1 AND d.bonus_bytes > 0 AND $5::bigint IS NOT NULL
      )
      INSERT INTO usage_daily (device_id, day, used_bytes, updated_at)
-     VALUES ($1, $3, $4, now())
+     VALUES ($1, $3, $4::bigint, now())
      ON CONFLICT (device_id, day)
      DO UPDATE SET used_bytes = usage_daily.used_bytes + EXCLUDED.used_bytes,
                    updated_at = now()`,
-    [deviceId, periodKey(currentPeriodStart(now)), periodKey(now), Math.round(deltaBytes)],
+    [deviceId, periodKey(currentPeriodStart(now)), periodKey(now), Math.round(deltaBytes), limit],
   );
 }
 
@@ -142,6 +152,7 @@ module.exports = {
   nextPeriodStart,
   periodKey,
   isPremiumActive,
+  monthlyLimit,
   usedBytesThisPeriod,
   quotaFor,
   addUsage,

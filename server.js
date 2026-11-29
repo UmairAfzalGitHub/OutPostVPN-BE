@@ -18,6 +18,7 @@ const sessionsRoutes = require('./routes/sessions');
 const devicesRoutes = require('./routes/devices');
 const usageRoutes = require('./routes/usage');
 const shieldRoutes = require('./routes/shield');
+const invitesRoutes = require('./routes/invites');
 const configRoutes = require('./routes/config');
 
 const PORT = process.env.PORT || 3000;
@@ -42,6 +43,7 @@ v1.use('/sessions', sessionsRoutes);
 v1.use('/devices', devicesRoutes);
 v1.use('/usage', usageRoutes);
 v1.use('/shield', shieldRoutes);
+v1.use('/invites', invitesRoutes);
 v1.use('/config', configRoutes);
 app.use('/v1', v1);
 

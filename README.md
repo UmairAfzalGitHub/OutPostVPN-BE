@@ -63,6 +63,8 @@ Only rows with `provisioner='ikev2'`, an `agent_url` and `enabled` are connectab
 | GET  | `/usage` | Current `quota` for the device (device token required). |
 | GET  | `/usage/daily` | This period's usage per UTC day, for the apps' chart (device token required). |
 | GET  | `/shield/stats` | Requests Shield blocked in the last 7 days (device token required). |
+| GET  | `/invites` | Invite code, progress and bonus data (device token required). |
+| POST | `/invites/redeem` | Enter a friend's code (device token required). |
 | GET  | `/config` | Terms/privacy URLs, min version, DNS, `freePlan`/`premiumPlan`. |
 | POST | `/devices/subscription` | Self-declare premium after an App Store purchase. |
 
@@ -131,7 +133,7 @@ environment. The runbook starts with a checklist.
 ```
 server.js                 app wiring, health, boot (waits for the DB, runs migrations)
 db/                       pool, forward-only migrations, schema + seed
-routes/                   servers, sessions, devices, usage, shield, config
+routes/                   servers, sessions, devices, usage, shield, invites, config
 services/                 quota ledger, device identity, IKEv2 session lifecycle,
                           usage poller, reaper, provisioner/ (agent + mock)
 middleware/               X-API-Key gate, device token, async wrapper

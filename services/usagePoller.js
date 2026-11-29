@@ -6,6 +6,7 @@ const provisioner = require('./provisioner');
 const { getById } = require('./devices');
 const ikev2 = require('./ikev2');
 const { recordBlocked } = require('./shield');
+const invites = require('./invites');
 
 /**
  * Usage poller. Node agents expose a PULL endpoint (`GET /accounting`, the
@@ -75,6 +76,15 @@ async function ingestServer(server) {
       console.error(`[usage] ${server.id} ${String(s.username)}: ${err.message}`);
     } finally {
       client.release();
+    }
+  }
+
+  // A friend who has now used the VPN earns the invite rewards.
+  for (const deviceId of touchedDeviceIds) {
+    try {
+      await invites.qualify(deviceId);
+    } catch (err) {
+      console.error(`[usage] ${server.id} invite (${deviceId}): ${err.message}`);
     }
   }
 

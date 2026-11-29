@@ -156,6 +156,35 @@ Only counts are stored (`shield_daily`), never names. Rows older than
 `SHIELD_RETENTION_DAYS` (default 35) are pruned. The node reports running totals
 per credential with `/accounting`, and once more when a credential is removed.
 
+### 2.5.3 `GET /v1/invites` and `POST /v1/invites/redeem`
+
+Invite a friend. Both need the device token.
+
+```json
+{ "code": "K7QM4XPD", "rewardBytes": 500000000, "monthlyLimit": 5,
+  "rewardedThisMonth": 2, "pendingFriends": 1, "bonusBytes": 1000000000,
+  "canRedeem": false, "redeemed": null }
+```
+
+`redeem` takes `{ "code": "..." }` (spaces, dashes and case are ignored) and
+answers with the same body. Refusals carry a stable `code` for the apps to
+translate: `unknown_code` (404), `own_code`, `invited_by_you`, `not_new` (403),
+`already_redeemed` (409), `too_many` (429, over 10 tries an hour).
+
+- Entering a code grants nothing. Both sides get `rewardBytes` once the friend has
+  used `INVITE_QUALIFY_BYTES` of real VPN data, as the node's accounting shows
+  (checked by the usage poller).
+- One code per device, within `INVITE_NEW_DEVICE_DAYS` of its first launch. The
+  inviter is rewarded for at most `INVITE_MONTHLY_LIMIT` friends per UTC month;
+  later friends still get theirs.
+- Bonus data (`devices.bonus_bytes`) never expires. It is spent only beyond the
+  monthly allowance, and shows in `quota` as `bonusBytes`, included in
+  `remainingBytes` (and in `limitBytes` while any is left).
+- A tunnel already up keeps the cap it was opened with; new bonus data applies
+  from the next connect.
+- Device identity is anonymous and self-declared, so these limits slow abuse down
+  rather than prevent it. Apple App Attest would be the next step.
+
 ### 2.6 `GET /v1/config`
 
 ```json
