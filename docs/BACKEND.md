@@ -205,9 +205,17 @@ do not re-validate server-side).
 
 ### 2.8 Dev-only
 
-`POST /v1/devices/premium` and `POST /v1/devices/quota` flip a device to premium / force a
-specific cap for testing. They only honor devices whose client `device_id` is in
-`DEV_UNLIMITED_DEVICE_IDS`, and 404 when that list is empty, so they're safe to leave deployed.
+`POST /v1/devices/premium` (`{ "enabled": true, "code": "…" }`) and `POST /v1/devices/quota`
+(`{ "limitBytes": 104857600, "code": "…" }`) flip the calling device to premium / force a
+specific cap for testing. A device may use them if its client `device_id` is in
+`DEV_UNLIMITED_DEVICE_IDS`, **or** it sends the `code` set in `DEV_PREMIUM_CODE`. The code
+must be at least 12 characters (a shorter one is ignored), and each caller gets 10 wrong
+tries an hour (429 after that). With neither variable set both endpoints 404, so they're
+safe to leave deployed.
+
+Premium granted this way has no expiry: changing or removing the code stops new grants but
+doesn't take Premium away. To revoke it:
+`UPDATE devices SET is_premium = false, quota_override_bytes = NULL WHERE device_id = '…';`
 
 ---
 

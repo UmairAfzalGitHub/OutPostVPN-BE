@@ -63,7 +63,9 @@ services:
       - key: PRIVACY_URL
         sync: false
       - key: DEV_UNLIMITED_DEVICE_IDS
-        sync: false               # comma-separated dev device ids; empty = dev endpoints 404
+        sync: false               # comma-separated dev device ids
+      - key: DEV_PREMIUM_CODE
+        sync: false               # developer code, 12+ characters; with neither set, dev endpoints 404
 
 databases:
   - name: vpn-master-db

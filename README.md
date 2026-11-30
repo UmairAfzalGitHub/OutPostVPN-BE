@@ -68,7 +68,8 @@ Only rows with `provisioner='ikev2'`, an `agent_url` and `enabled` are connectab
 | GET  | `/config` | Terms/privacy URLs, min version, DNS, `freePlan`/`premiumPlan`. |
 | POST | `/devices/subscription` | Self-declare premium after an App Store purchase. |
 
-Dev-only (allow-listed devices): `POST /devices/premium`, `POST /devices/quota`.
+Dev-only (allow-listed devices, or `DEV_PREMIUM_CODE`): `POST /devices/premium`, `POST /devices/quota`.
+See [`docs/BACKEND.md`](docs/BACKEND.md) §2.8.
 
 ## Quota model
 

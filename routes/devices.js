@@ -9,24 +9,32 @@ const {
   getById,
 } = require('../services/devices');
 const { quotaFor } = require('../services/quota');
+const devAccess = require('../services/devAccess');
 const { asyncHandler } = require('../middleware/asyncHandler');
 
 const TOKEN_TTL_DAYS = Number(process.env.DEVICE_TOKEN_TTL_DAYS || 365);
 
 /**
- * Dev-only "unlimited data" allowlist. A comma-separated set of client
- * `device_id`s (the stable id the app prints on launch). The /premium endpoint
- * only honors a call whose device is in this set — so it's safe to leave set in
- * production: no other user's device can self-grant premium, and when the list
- * is empty the endpoint 404s like it doesn't exist.
+ * The calling device, if it may use the developer endpoints (see
+ * services/devAccess.js). Otherwise this answers the request and returns null.
+ * A caller can only ever change its own device.
  */
-function devUnlimitedDeviceIds() {
-  return new Set(
-    String(process.env.DEV_UNLIMITED_DEVICE_IDS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+async function developerDevice(req, res) {
+  const refuse = (status, error) => {
+    res.status(status).json({ error });
+    return null;
+  };
+  // Nothing configured ⇒ feature off; hide the endpoint entirely.
+  if (!devAccess.isEnabled()) return refuse(404, 'Not found');
+  if (!req.device || !req.device.id) return refuse(401, 'Device token required');
+
+  const device = await getById(req.device.id);
+  if (!device) return refuse(404, 'Unknown device');
+
+  const access = devAccess.check({ device, code: req.body?.code, caller: req.ip });
+  if (access === 'throttled') return refuse(429, 'Too many attempts. Try again later.');
+  if (access !== 'ok') return refuse(403, 'Not permitted for this device');
+  return device;
 }
 
 const router = express.Router();
@@ -48,70 +56,43 @@ router.post(
 );
 
 /**
- * POST /v1/devices/premium — dev-only toggle that grants (or revokes) this
- * device's premium/unlimited-data entitlement. Requires a device bearer token
- * (the caller can only change ITS OWN device) AND the caller's client device_id
- * must be listed in DEV_UNLIMITED_DEVICE_IDS. Any other device — or an empty
- * allowlist — gets a 404/403, so this is safe to leave enabled in production.
- * Body: { enabled?: boolean }  (defaults to true)
+ * POST /v1/devices/premium — developer switch that grants (or revokes) this
+ * device's Premium entitlement. Needs a device bearer token and developer
+ * access: an allow-listed device, or the developer code. Without either — or
+ * with neither configured — it answers 403/404, so it is safe to leave enabled
+ * in production.
+ * Body: { enabled?: boolean, code?: string }  (enabled defaults to true)
  * Returns: { isPremium, quota }
  */
 router.post(
   '/premium',
   asyncHandler(async (req, res) => {
-    const allowlist = devUnlimitedDeviceIds();
-    // Empty allowlist ⇒ feature off; hide the endpoint entirely.
-    if (allowlist.size === 0) return res.status(404).json({ error: 'Not found' });
-
-    if (!req.device || !req.device.id) {
-      return res.status(401).json({ error: 'Device token required' });
-    }
-
-    const current = await getById(req.device.id);
-    if (!current) return res.status(404).json({ error: 'Unknown device' });
-
-    // Only allowlisted devices (by their client device_id) may flip this.
-    if (!current.device_id || !allowlist.has(current.device_id)) {
-      return res.status(403).json({ error: 'Not permitted for this device' });
-    }
+    const current = await developerDevice(req, res);
+    if (!current) return undefined;
 
     const enabled =
       req.body && typeof req.body.enabled === 'boolean' ? req.body.enabled : true;
 
-    const device = (await setPremium(req.device.id, enabled)) || current;
+    const device = (await setPremium(current.id, enabled)) || current;
     const quota = await quotaFor(device);
     return res.json({ isPremium: device.is_premium, quota });
   }),
 );
 
 /**
- * POST /v1/devices/quota — dev-only override of this device's monthly data
+ * POST /v1/devices/quota — developer override of this device's monthly data
  * allowance, so a developer can force a specific cap (e.g. 100 MB) and exercise
- * the near-cap / exhausted quota UI without burning real data. Same gating as
- * /premium: a device bearer token AND membership in DEV_UNLIMITED_DEVICE_IDS,
- * so it's safe to leave enabled in production (404s when the allowlist is empty).
- * Body: { limitBytes?: number | null }  — a non-negative byte cap, or null to
- *   clear the override and fall back to the plan.
+ * the near-cap / exhausted quota UI without burning real data. Same access rule
+ * as /premium.
+ * Body: { limitBytes: number | null, code?: string }  — a non-negative byte cap,
+ *   or null to clear the override and fall back to the plan.
  * Returns: { quota }
  */
 router.post(
   '/quota',
   asyncHandler(async (req, res) => {
-    const allowlist = devUnlimitedDeviceIds();
-    // Empty allowlist ⇒ feature off; hide the endpoint entirely.
-    if (allowlist.size === 0) return res.status(404).json({ error: 'Not found' });
-
-    if (!req.device || !req.device.id) {
-      return res.status(401).json({ error: 'Device token required' });
-    }
-
-    const current = await getById(req.device.id);
-    if (!current) return res.status(404).json({ error: 'Unknown device' });
-
-    // Only allowlisted devices (by their client device_id) may flip this.
-    if (!current.device_id || !allowlist.has(current.device_id)) {
-      return res.status(403).json({ error: 'Not permitted for this device' });
-    }
+    const current = await developerDevice(req, res);
+    if (!current) return undefined;
 
     const raw = req.body ? req.body.limitBytes : undefined;
     let limitBytes;
@@ -125,7 +106,7 @@ router.post(
         .json({ error: 'limitBytes must be a non-negative number or null' });
     }
 
-    const device = (await setQuotaOverride(req.device.id, limitBytes)) || current;
+    const device = (await setQuotaOverride(current.id, limitBytes)) || current;
     const quota = await quotaFor(device);
     return res.json({ quota });
   }),
