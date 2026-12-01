@@ -23,6 +23,7 @@ const configRoutes = require('./routes/config');
 
 const PORT = process.env.PORT || 3000;
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
+const KEEP_ALIVE_MS = 120_000;
 
 const app = express();
 
@@ -94,12 +95,18 @@ async function start() {
     startReaper();
     startUsagePoller();
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`[http] vpn-master-backend listening on :${PORT}`);
       if (configuredKeys().length === 0) {
         console.warn('[auth] No API_KEYS configured — X-API-Key gate is OPEN (dev only).');
       }
     });
+    // The proxy in front (Render) keeps idle connections to reuse them. Node
+    // closes them after 5 s by default, and a request sent just then fails at the
+    // proxy as a 502 or 520. Outlast the proxy instead; the headers timeout has
+    // to be the longer of the two.
+    server.keepAliveTimeout = KEEP_ALIVE_MS;
+    server.headersTimeout = KEEP_ALIVE_MS + 1000;
   } catch (err) {
     console.error('[boot] Failed to start:', err);
     process.exit(1);

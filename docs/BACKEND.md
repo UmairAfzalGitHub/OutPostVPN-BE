@@ -199,6 +199,9 @@ translate: `unknown_code` (404), `own_code`, `invited_by_you`, `not_new` (403),
 Tunable via env (`FREE_LIMIT_BYTES`, `PREMIUM_LIMIT_BYTES`, `PREMIUM_UNLIMITED`, `TERMS_URL`,
 `PRIVACY_URL`, `MIN_SUPPORTED_VERSION`, `FORCE_UPDATE`) without an app release.
 
+The Apple apps ask at launch and when they return to the foreground, at most once every
+15 minutes (every time while blocked), so a forced update reaches an app left open within that.
+
 ### 2.7 `POST /v1/devices/subscription`
 
 `{ "active": true }` (token required) → `{ isPremium, quota }`. The device self-declares
