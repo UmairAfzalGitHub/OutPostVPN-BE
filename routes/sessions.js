@@ -6,6 +6,7 @@ const { asyncHandler } = require('../middleware/asyncHandler');
 const { getById, touch } = require('../services/devices');
 const { quotaFor, isExhausted } = require('../services/quota');
 const ikev2 = require('../services/ikev2');
+const { meterSession } = require('../services/usagePoller');
 
 const router = express.Router();
 
@@ -105,7 +106,9 @@ router.post(
 /**
  * POST /v1/sessions/close — teardown. Body: { serverID, username }, where
  * `username` is the EAP username handed out at connect. Revokes the credential
- * (the node CoA-disconnects any live session) and drops the session row.
+ * (the node CoA-disconnects any live session), counts what the session has used,
+ * and marks it closed. The reaper deletes it later, so usage the node reports
+ * after this call is counted too.
  *
  * Idempotent and ownership-checked: it only acts on a session that belongs to
  * the calling device, and answers 204 either way so it leaks nothing about
@@ -134,6 +137,13 @@ router.post(
     );
     if (owned.length) {
       await ikev2.revokeByUsername({ server, username });
+      try {
+        // Now, so that reconnecting straight away is given what is really left.
+        await meterSession(server, username);
+      } catch (err) {
+        // The poller will count it.
+        console.error(`[sessions] metering on close failed (${serverID}): ${err.message}`);
+      }
     }
     return res.status(204).end();
   }),

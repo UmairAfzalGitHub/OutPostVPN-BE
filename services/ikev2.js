@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { query } = require('../db/pool');
 const provisioner = require('./provisioner');
 const { recordFinal } = require('./shield');
+const { withNodeLock } = require('./nodeLock');
 
 /**
  * IKEv2 session lifecycle (used by routes/sessions.js). Each connect mints a
@@ -79,23 +80,47 @@ async function createSession({ device, server, remainingBytes, shield = false })
   };
 }
 
+/** Mark a session closed. The row stays until the reaper deletes it. */
+async function retire(serverId, username) {
+  await query(
+    `UPDATE ikev2_sessions SET active = false, revoked = true,
+       revoked_at = COALESCE(revoked_at, now()), updated_at = now()
+     WHERE server_id = $1 AND eap_username = $2`,
+    [serverId, username],
+  );
+}
+
 /**
- * Revoke one IKEv2 session by username (teardown / close). Removes the RADIUS
- * credential (CoA-disconnecting any live SA) and deletes the row. Best-effort on
- * the node call — the row is removed regardless so the IP/credential frees up.
+ * Revoke one IKEv2 session by username (teardown / close / quota). Removes the
+ * RADIUS credential (CoA-disconnecting any live SA) and marks the row closed.
+ *
+ * The row is NOT deleted here: the node's last accounting for the tunnel arrives
+ * at or after the disconnect, and the poller can only count it against a row it
+ * can still find. The reaper deletes it once it has been quiet for a while.
+ *
+ * If the node can't be told, the credential may still work, so the session stays
+ * live: it goes on being counted, and a later revoke or the reaper tries again.
+ *
+ * @returns {Promise<boolean>} whether the node removed the credential
  */
 async function revokeByUsername({ server, username }) {
-  try {
-    const removed = await provisioner.removeCredential({ server, username });
-    // The last Shield counts, which the next poll would be too late for.
-    await recordFinal(server.id, username, removed?.blocked);
-  } catch (err) {
-    console.error(`[ikev2] removeCredential failed (${server.id} ${username}): ${err.message}`);
-  }
-  await query('DELETE FROM ikev2_sessions WHERE server_id = $1 AND eap_username = $2', [
-    server.id,
-    username,
-  ]);
+  return withNodeLock(server.id, async () => {
+    let removed;
+    try {
+      removed = await provisioner.removeCredential({ server, username });
+    } catch (err) {
+      console.error(`[ikev2] removeCredential failed (${server.id} ${username}): ${err.message}`);
+      return false;
+    }
+    try {
+      // The Shield counts as they stand, without waiting for the next poll.
+      await recordFinal(server.id, username, removed?.blocked);
+    } catch (err) {
+      console.error(`[ikev2] final counts failed (${server.id} ${username}): ${err.message}`);
+    }
+    await retire(server.id, username);
+    return true;
+  });
 }
 
 /**
@@ -124,6 +149,7 @@ module.exports = {
   generateCredentials,
   hashPassword,
   createSession,
+  retire,
   revokeByUsername,
   toClientPayload,
 };

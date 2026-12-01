@@ -59,7 +59,7 @@ Only rows with `provisioner='ikev2'`, an `agent_url` and `enabled` are connectab
 | GET  | `/servers` | Server catalog (`?tier=free\|premium`). |
 | POST | `/devices` | Anonymous device identity → `{ token, expiresAt }`. |
 | POST | `/sessions` | Mint an EAP credential; returns IKEv2 coordinates + `quota` (device token required). |
-| POST | `/sessions/close` | Revoke the credential (device token required, ownership-checked). |
+| POST | `/sessions/close` | Revoke the credential, count its usage and close the session (device token required, ownership-checked). |
 | GET  | `/usage` | Current `quota` for the device (device token required). |
 | GET  | `/usage/daily` | This period's usage per UTC day, for the apps' chart (device token required). |
 | GET  | `/shield/stats` | Requests Shield blocked in the last 7 days (device token required). |

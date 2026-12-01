@@ -112,8 +112,10 @@ IKEv2 handshake, so switching Shield takes effect on the next connect.
 ### 2.4 `POST /v1/sessions/close`
 
 `{ "serverID": "gb-lon-01", "username": "u_4c61…" }` (token required) → `204`. Revokes the
-credential (the node disconnects the live session) and drops the row. Only acts on the calling
-device's own session; always answers 204 so it leaks nothing about other sessions.
+credential (the node disconnects the live session), counts the session's usage and marks it
+closed. The row is deleted later (§5), so usage the node reports after this call still reaches
+the ledger. Only acts on the calling device's own session; always answers 204 so it leaks
+nothing about other sessions.
 
 ### 2.5 `GET /v1/usage`
 
@@ -233,15 +235,28 @@ Credentials are also revoked on close, on quota, and by the reaper after 30 min 
 
 ## 5. Session lifecycle / reaping
 
-The reaper (every 5 min) removes IKEv2 sessions that are expired or have had no accounting for
-`PEER_TTL_MINUTES` (default 30), revoking the credential on the node. It relies on strongSwan's
-interim accounting updates (`accounting_interval = 15`).
+A session is **closed** (credential revoked, row marked `revoked`) by `/sessions/close`, by the
+quota backstop, or by the reaper when it has expired or had no accounting for
+`PEER_TTL_MINUTES` (default 30). That relies on strongSwan's interim accounting updates
+(`accounting_interval = 15`).
+
+A closed row is **not deleted at once**: the node's last accounting arrives at or after the
+disconnect, and the poller can only count it against a row it can find. The reaper (every 5 min)
+deletes closed rows once they have been quiet for `SESSION_RETENTION_MINUTES` (default 10,
+which must exceed `USAGE_POLL_INTERVAL_MS`), so a row normally goes 10–15 minutes after the
+tunnel ends. If the node can't be reached at close, the session stays live and counted until a
+later revoke or the reaper succeeds.
+
+Readings of one node and credential removals take turns (`services/nodeLock.js`), because a
+stale reading applied after a newer one would look like a counter reset and be counted twice.
+This assumes **one control-plane instance**.
 
 ## 6. Environment
 
 See `.env.example`. Notable: `DATABASE_URL`, `PGSSL`, `API_KEYS`, `JWT_SECRET`,
 `NODE_AGENT_SECRET` (shared with every node agent), `IKEV2_CRED_TTL_SECONDS`,
-`PEER_TTL_MINUTES`, `USAGE_POLL_INTERVAL_MS`, `DB_CONNECT_RETRIES` / `DB_CONNECT_DELAY_MS`
+`PEER_TTL_MINUTES`, `SESSION_RETENTION_MINUTES`, `USAGE_POLL_INTERVAL_MS`,
+`DB_CONNECT_RETRIES` / `DB_CONNECT_DELAY_MS`
 (boot-time DB retry).
 
 ## 7. Values the app needs (checklist)

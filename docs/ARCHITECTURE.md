@@ -163,11 +163,13 @@ sequenceDiagram
 A device can vanish without a clean disconnect, so credentials don't leak:
 
 - **Explicit:** `POST /v1/sessions/close { serverID, username }` → revoke the credential on
-  the node (RADIUS Disconnect) and delete the row. Ownership-checked: a device can only
-  close its own session.
-- **Automatic (reaper):** removes sessions whose **credential has expired** or that have had
+  the node (RADIUS Disconnect), count its usage, and mark the row closed. Ownership-checked:
+  a device can only close its own session.
+- **Automatic (reaper):** closes sessions whose **credential has expired** or that have had
   **no accounting for `PEER_TTL_MINUTES`** (default 30). This relies on strongSwan's interim
   updates (`accounting_interval`).
+- **Deletion:** the reaper deletes a closed row once it has been quiet for
+  `SESSION_RETENTION_MINUTES` (default 10), so the poller can count the tunnel's last bytes.
 - **Quota:** the node's sweep and the poller revoke a credential when its device is over cap.
 
 ---
@@ -182,7 +184,7 @@ JSON** (no envelope) and **camelCase**. Device-scoped calls need `Authorization:
 | GET  | `/servers` | Server catalog (`?tier=free\|premium`); `available` is true only for real IKEv2 nodes |
 | POST | `/devices` | Anonymous device identity → `{ token, expiresAt }` |
 | POST | `/sessions` | Mint an EAP credential; returns IKEv2 coordinates + `quota` (token required) |
-| POST | `/sessions/close` | Revoke the credential and drop the session (token required, ownership-checked) |
+| POST | `/sessions/close` | Revoke the credential and close the session (token required, ownership-checked) |
 | GET  | `/usage` | Current `quota` for the calling device (token required) |
 | GET  | `/config` | Terms/privacy URLs, min version, DNS, plans |
 | POST | `/devices/subscription` | Self-declare premium after an App Store purchase (token required) |

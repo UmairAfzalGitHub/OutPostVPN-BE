@@ -7,6 +7,7 @@ const { getById } = require('./devices');
 const ikev2 = require('./ikev2');
 const { recordBlocked } = require('./shield');
 const invites = require('./invites');
+const { withNodeLock } = require('./nodeLock');
 
 /**
  * Usage poller. Node agents expose a PULL endpoint (`GET /accounting`, the
@@ -27,60 +28,57 @@ const NODE_AGENT_SECRET = process.env.NODE_AGENT_SECRET || '';
 const INTERVAL_MS = Number(process.env.USAGE_POLL_INTERVAL_MS || 60 * 1000);
 
 /**
- * Ingest one node's RADIUS accounting into the ledger, keyed on
- * `ikev2_sessions.eap_username`. Returns the number of sessions processed.
+ * Add one reading of one session to the ledger. Closed sessions are read too,
+ * until the reaper deletes them. Returns the device it was credited to, or null.
  */
-async function ingestServer(server) {
-  const sessions = await provisioner.fetchAccounting({ server });
-  let processed = 0;
-  const touchedDeviceIds = new Set();
+async function applySample(server, s) {
+  if (!s || !s.username) return null;
+  const rx = Number(s.rxBytes) || 0;
+  const tx = Number(s.txBytes) || 0;
+  const lastSeen = Number(s.lastSeen) || 0; // unix seconds, 0 = unknown
 
-  for (const s of sessions) {
-    if (!s || !s.username) continue;
-    const rx = Number(s.rxBytes) || 0;
-    const tx = Number(s.txBytes) || 0;
-    const lastSeen = Number(s.lastSeen) || 0; // unix seconds, 0 = unknown
-
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const { rows } = await client.query(
-        'SELECT * FROM ikev2_sessions WHERE server_id = $1 AND eap_username = $2 FOR UPDATE',
-        [server.id, s.username],
-      );
-      if (!rows.length) {
-        await client.query('ROLLBACK');
-        continue; // accounting for a session we didn't mint — ignore
-      }
-      const sess = rows[0];
-      const prevRx = Number(sess.last_sample_rx);
-      const prevTx = Number(sess.last_sample_tx);
-      const dRx = rx >= prevRx ? rx - prevRx : rx;
-      const dTx = tx >= prevTx ? tx - prevTx : tx;
-
-      await addUsage(sess.device_id, dRx + dTx, client);
-      await recordBlocked(client, sess, s.blocked);
-      await client.query(
-        `UPDATE ikev2_sessions SET last_sample_rx = $1, last_sample_tx = $2,
-           assigned_ip = COALESCE($3, assigned_ip),
-           last_handshake_at = CASE WHEN $4 > 0 THEN to_timestamp($4) ELSE last_handshake_at END,
-           updated_at = now()
-         WHERE id = $5`,
-        [rx, tx, s.assignedIp || null, lastSeen, sess.id],
-      );
-      await client.query('COMMIT');
-      touchedDeviceIds.add(sess.device_id);
-      processed += 1;
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
-      console.error(`[usage] ${server.id} ${String(s.username)}: ${err.message}`);
-    } finally {
-      client.release();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      'SELECT * FROM ikev2_sessions WHERE server_id = $1 AND eap_username = $2 FOR UPDATE',
+      [server.id, s.username],
+    );
+    if (!rows.length) {
+      await client.query('ROLLBACK');
+      return null; // accounting for a session we didn't mint — ignore
     }
-  }
+    const sess = rows[0];
+    const prevRx = Number(sess.last_sample_rx);
+    const prevTx = Number(sess.last_sample_tx);
+    const dRx = rx >= prevRx ? rx - prevRx : rx;
+    const dTx = tx >= prevTx ? tx - prevTx : tx;
 
+    await addUsage(sess.device_id, dRx + dTx, client);
+    await recordBlocked(client, sess, s.blocked);
+    await client.query(
+      `UPDATE ikev2_sessions SET last_sample_rx = $1, last_sample_tx = $2,
+         assigned_ip = COALESCE($3, assigned_ip),
+         last_handshake_at = CASE WHEN $4 > 0 THEN to_timestamp($4) ELSE last_handshake_at END,
+         updated_at = now()
+       WHERE id = $5`,
+      [rx, tx, s.assignedIp || null, lastSeen, sess.id],
+    );
+    await client.query('COMMIT');
+    return sess.device_id;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error(`[usage] ${server.id} ${String(s.username)}: ${err.message}`);
+    return null;
+  } finally {
+    client.release();
+  }
+}
+
+/** What follows from new usage: invite rewards, then the data cap. */
+async function afterUsage(server, deviceIds) {
   // A friend who has now used the VPN earns the invite rewards.
-  for (const deviceId of touchedDeviceIds) {
+  for (const deviceId of deviceIds) {
     try {
       await invites.qualify(deviceId);
     } catch (err) {
@@ -91,7 +89,7 @@ async function ingestServer(server) {
   // Quota ENFORCEMENT backstop: once the ledger shows a device exhausted, revoke
   // its credential (which CoA-disconnects the live session). The node's own
   // sweep normally gets there first; enforcement latency here is one poll.
-  for (const deviceId of touchedDeviceIds) {
+  for (const deviceId of deviceIds) {
     try {
       const device = await getById(deviceId);
       if (!device) continue;
@@ -101,15 +99,51 @@ async function ingestServer(server) {
         [deviceId, server.id],
       );
       for (const r of rows) {
-        await ikev2.revokeByUsername({ server, username: r.eap_username });
-        console.log(`[usage] ${server.id} revoked ${r.eap_username} — quota exhausted`);
+        if (await ikev2.revokeByUsername({ server, username: r.eap_username })) {
+          console.log(`[usage] ${server.id} revoked ${r.eap_username} — quota exhausted`);
+        }
       }
     } catch (err) {
       console.error(`[usage] ${server.id} enforce (${deviceId}): ${err.message}`);
     }
   }
+}
 
+/**
+ * Read a node's accounting into the ledger, keyed on
+ * `ikev2_sessions.eap_username`: every session, or only `username`'s.
+ * Returns the number of sessions processed.
+ */
+async function ingest(server, username) {
+  const deviceIds = new Set();
+  let processed = 0;
+  // Fetched and applied in one turn, so readings are applied in the order taken.
+  await withNodeLock(server.id, async () => {
+    for (const s of await provisioner.fetchAccounting({ server })) {
+      if (username && s?.username !== username) continue;
+      const deviceId = await applySample(server, s);
+      if (deviceId) {
+        deviceIds.add(deviceId);
+        processed += 1;
+      }
+    }
+  });
+  // Outside the turn: enforcing the cap takes one of its own.
+  await afterUsage(server, deviceIds);
   return processed;
+}
+
+/** Every session a node reports. */
+function ingestServer(server) {
+  return ingest(server);
+}
+
+/**
+ * One session, without waiting for the next poll: used as it closes, so that an
+ * immediate reconnect is given the right balance.
+ */
+function meterSession(server, username) {
+  return ingest(server, username);
 }
 
 /** One poll pass over all enabled agent-backed nodes. */
@@ -140,4 +174,4 @@ function startUsagePoller() {
   return handle;
 }
 
-module.exports = { pollOnce, ingestServer, startUsagePoller };
+module.exports = { pollOnce, ingestServer, meterSession, startUsagePoller };
