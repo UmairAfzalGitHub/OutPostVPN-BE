@@ -66,7 +66,7 @@ a migration (Half B).**
 | Server id | Hostname | Pool | Status | Shield |
 |---|---|---|---|---|
 | `gb-lon-01` | `lon.outposttechnologies.co` | `10.20.0.0/16` | **live (IKEv2)** | installed |
-| `de-fra-01` | `fra.outposttechnologies.co` | `10.21.0.0/16` | to convert | to install |
+| `de-fra-01` | `fra.outposttechnologies.co` | `10.21.0.0/16` | **live (IKEv2)**, migration 019 | installed |
 | `sg-sin-01` | `sin.outposttechnologies.co` | `10.22.0.0/16` | to convert | to install |
 | `us-nyc-01` | `nyc.outposttechnologies.co` | `10.23.0.0/16` | to convert | to install |
 | — | — | `10.24.0.0/16`… | free | — |
@@ -396,7 +396,16 @@ sql {
 	read_profiles = no
 	delete_stale_sessions = yes
 	sql_user_name = "%{User-Name}"
-	pool { start = 2  min = 1  max = 6  spare = 1  uses = 0  retry_delay = 30  lifetime = 0  idle_timeout = 60 }
+	pool {
+		start = 2
+		min = 1
+		max = 6
+		spare = 1
+		uses = 0
+		retry_delay = 30
+		lifetime = 0
+		idle_timeout = 60
+	}
 	read_clients = no
 	client_table = "nas"
 	group_attribute = "SQL-Group"
@@ -415,6 +424,14 @@ freeradius -CX 2>&1 | tail -1          # "Configuration appears to be OK"
 systemctl enable --now freeradius; sleep 3
 ss -H -lun | awk '{print $4}' | grep -E ':(1812|1813)$'       # 127.0.0.1 and [::1] only
 ```
+
+> **FreeRADIUS 3.2.5 (Ubuntu 24.04) needs the `pool { … }` block one setting per line**, as
+> written above. The old one-line form failed on Frankfurt with
+> `Syntax error: Expected comma after '2'` and `freeradius -CX` reported
+> `Errors reading or parsing radiusd.conf`.
+>
+> `radclient` prints nothing on success unless you pass `-x`, so a `grep` for
+> `Accounting-Response` finds nothing without it. Check the `radacct` row instead.
 
 **Verify FreeRADIUS** (these are the tests that matter — all must match):
 
