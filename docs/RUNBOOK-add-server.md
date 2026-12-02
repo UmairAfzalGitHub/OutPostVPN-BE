@@ -67,7 +67,7 @@ a migration (Half B).**
 |---|---|---|---|---|
 | `gb-lon-01` | `lon.outposttechnologies.co` | `10.20.0.0/16` | **live (IKEv2)** | installed |
 | `de-fra-01` | `fra.outposttechnologies.co` | `10.21.0.0/16` | **live (IKEv2)**, migration 019 | installed |
-| `sg-sin-01` | `sin.outposttechnologies.co` | `10.22.0.0/16` | to convert | to install |
+| `sg-sin-01` | `sin.outposttechnologies.co` | `10.22.0.0/16` | **live (IKEv2)**, migration 020 | installed |
 | `us-nyc-01` | `nyc.outposttechnologies.co` | `10.23.0.0/16` | to convert | to install |
 | — | — | `10.24.0.0/16`… | free | — |
 
