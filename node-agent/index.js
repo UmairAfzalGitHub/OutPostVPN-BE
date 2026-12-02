@@ -21,6 +21,10 @@
  *   DELETE /credentials  { username }
  *     -> delete the EAP user and CoA-disconnect any live SA.
  *        Answers { success, blocked? }: the final Shield counts.
+ *   GET    /load
+ *     -> { sessions, cpu, memory, load, capacity }: connected tunnels, CPU use over the last
+ *        minute (0..1), memory in use (0..1), and `load` = the larger of CPU and
+ *        sessions / capacity (0..1). The control plane stores `load` on the server row.
  *   GET    /accounting
  *     -> { sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp, blocked? }] }
  *
@@ -44,6 +48,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const os = require('os');
 const { execFileSync } = require('child_process');
 const { Pool } = require('pg');
 
@@ -466,6 +471,64 @@ app.get('/accounting', async (_req, res) => {
   } catch (err) {
     console.error(`[ikev2-agent] accounting failed: ${err.message}`);
     return res.status(500).json({ error: 'radius accounting failed' });
+  }
+});
+
+// ---- load (polled by the control plane) ------------------------------------
+// `load` (0..1) is what the apps and the server list see. It is the larger of the node's CPU
+// use over the last minute and its connected tunnels as a share of LOAD_SESSION_CAPACITY
+// (set per node: how many tunnels it can carry comfortably).
+const LOAD_SESSION_CAPACITY = Math.max(1, Number(process.env.LOAD_SESSION_CAPACITY || 100));
+const CPU_WINDOW_SAMPLES = 12; // 12 x 5 s = the last minute
+const cpuSamples = [];
+function cpuTimes() {
+  let idle = 0;
+  let total = 0;
+  for (const c of os.cpus()) {
+    for (const t of Object.values(c.times)) total += t;
+    idle += c.times.idle;
+  }
+  return { idle, total };
+}
+let lastCpu = cpuTimes();
+const cpuHandle = setInterval(() => {
+  const now = cpuTimes();
+  const total = now.total - lastCpu.total;
+  if (total > 0) {
+    cpuSamples.push(1 - (now.idle - lastCpu.idle) / total);
+    if (cpuSamples.length > CPU_WINDOW_SAMPLES) cpuSamples.shift();
+  }
+  lastCpu = now;
+}, 5000);
+cpuHandle.unref?.();
+
+const round2 = (n) => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100;
+
+/** Tunnels that are up now: open accounting records that were updated in the last 90 s. */
+async function connectedSessions() {
+  const { rows } = await radQuery(
+    `SELECT COUNT(*)::int AS n FROM radacct
+      WHERE acctstoptime IS NULL
+        AND COALESCE(acctupdatetime, acctstarttime) > now() - interval '90 seconds'`,
+  );
+  return Number(rows[0]?.n) || 0;
+}
+
+app.get('/load', async (_req, res) => {
+  try {
+    const sessions = await connectedSessions();
+    const cpu = cpuSamples.length ? cpuSamples.reduce((a, b) => a + b, 0) / cpuSamples.length : 0;
+    const memory = 1 - os.freemem() / os.totalmem();
+    return res.json({
+      sessions,
+      cpu: round2(cpu),
+      memory: round2(memory),
+      load: round2(Math.max(cpu, sessions / LOAD_SESSION_CAPACITY)),
+      capacity: LOAD_SESSION_CAPACITY,
+    });
+  } catch (err) {
+    console.error(`[ikev2-agent] load failed: ${err.message}`);
+    return res.status(500).json({ error: 'load failed' });
   }
 });
 

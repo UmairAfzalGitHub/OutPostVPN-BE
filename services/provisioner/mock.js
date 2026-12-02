@@ -28,4 +28,8 @@ async function fetchAccounting({ server }) {
   return [];
 }
 
-module.exports = { addCredential, removeCredential, fetchAccounting };
+async function fetchLoad() {
+  return null; // no real node, nothing to measure
+}
+
+module.exports = { addCredential, removeCredential, fetchAccounting, fetchLoad };

@@ -146,6 +146,18 @@ function meterSession(server, username) {
   return ingest(server, username);
 }
 
+/**
+ * Store the node's reported load (0..1) on its server row, so the server list is ordered by
+ * real load and the apps can steer new users to a quieter location. A node whose agent is
+ * older than /load, or that is unreachable, keeps its last value.
+ */
+async function updateLoad(server) {
+  const reported = await provisioner.fetchLoad({ server });
+  const load = Number(reported?.load);
+  if (!Number.isFinite(load)) return;
+  await query('UPDATE servers SET load = $1 WHERE id = $2', [Math.min(1, Math.max(0, load)), server.id]);
+}
+
 /** One poll pass over all enabled agent-backed nodes. */
 async function pollOnce() {
   const { rows: servers } = await query(
@@ -156,6 +168,11 @@ async function pollOnce() {
       await ingestServer(server);
     } catch (err) {
       console.error(`[usage] poll ${server.id} failed: ${err.message}`);
+    }
+    try {
+      await updateLoad(server);
+    } catch (err) {
+      console.error(`[load] ${server.id}: ${err.message}`);
     }
   }
 }

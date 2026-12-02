@@ -870,6 +870,7 @@ download past the cap — the agent drops it (`journalctl -u vpn-agent-ikev2` sh
 | Shield health | `curl -s http://127.0.0.1:8081/health` |
 | Roll a node back out of rotation | `UPDATE servers SET enabled = false WHERE id = '<id>';` (Render DB shell) |
 | Resize | Droplet → Resize (CPU and RAM only keeps it reversible) |
+| Server load | The agent reports `GET /load` (`sessions`, `cpu`, `memory`, `load`). The usage poller stores `load` (0..1) on the server row every minute; it is the larger of CPU over the last minute and `sessions / LOAD_SESSION_CAPACITY`. Set `LOAD_SESSION_CAPACITY=<tunnels this node carries comfortably>` in `agent.env` (default 100) and restart the agent. Check: `curl -s --cacert /opt/vpn-agent-ikev2/agent.crt -H "X-Agent-Secret: $SEC" https://127.0.0.1:8443/load` |
 
 **Quota overshoot.** The cap is enforced from accounting that arrives every
 `accounting_interval` (15 s) and is checked every `IKEV2_SWEEP_INTERVAL_MS` (5 s). At

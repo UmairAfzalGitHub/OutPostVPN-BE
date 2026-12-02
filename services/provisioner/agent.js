@@ -12,6 +12,7 @@
  *   DELETE {agent_url}/credentials  -> remove the EAP user + CoA-disconnect it
  *     body: { username }
  *     -> { success, blocked? }  (final Shield counts)
+ *   GET    {agent_url}/load         -> { sessions, cpu, memory, load, capacity }
  *   GET    {agent_url}/accounting   -> RADIUS accounting snapshot
  *     -> { sessions: [{ username, rxBytes, txBytes, lastSeen, assignedIp, blocked? }] }
  *
@@ -66,4 +67,9 @@ async function fetchAccounting({ server }) {
   return Array.isArray(data.sessions) ? data.sessions : [];
 }
 
-module.exports = { addCredential, removeCredential, fetchAccounting };
+/** The node's current load (0..1) and what it is made of. Agents without /load answer 404. */
+async function fetchLoad({ server }) {
+  return call(server, 'GET', '/load', null);
+}
+
+module.exports = { addCredential, removeCredential, fetchAccounting, fetchLoad };

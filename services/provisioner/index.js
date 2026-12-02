@@ -52,4 +52,9 @@ function fetchAccounting(args) {
   return adapterFor(args.server).fetchAccounting(args);
 }
 
-module.exports = { adapterFor, addCredential, removeCredential, fetchAccounting };
+/** A node's current load, for servers.load (usage poller). */
+function fetchLoad(args) {
+  return adapterFor(args.server).fetchLoad(args);
+}
+
+module.exports = { adapterFor, addCredential, removeCredential, fetchAccounting, fetchLoad };
