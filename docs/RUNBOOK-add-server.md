@@ -69,7 +69,9 @@ a migration (Half B).**
 | `de-fra-01` | `fra.outposttechnologies.co` | `10.21.0.0/16` | **live (IKEv2)**, migration 019 | installed |
 | `sg-sin-01` | `sin.outposttechnologies.co` | `10.22.0.0/16` | **live (IKEv2)**, migration 020 | installed |
 | `us-nyc-01` | `nyc.outposttechnologies.co` | `10.23.0.0/16` | **live (IKEv2)**, migration 021 | installed |
-| — | — | `10.24.0.0/16`… | free | — |
+| `au-syd-01` | `syd.outposttechnologies.co` | `10.24.0.0/16` | **live (IKEv2)**, migration 022 | installed |
+| `nl-ams-01` | `ams.outposttechnologies.co` | `10.25.0.0/16` | **live (IKEv2)**, migration 023 | installed |
+| — | — | `10.26.0.0/16`… | free | — |
 
 ---
 
