@@ -176,8 +176,16 @@ instead of `-m` if you don't want expiry warnings.
 
 ```bash
 certbot certonly --standalone --non-interactive --agree-tos --no-eff-email \
+  --key-type rsa --rsa-key-size 2048 \
   -m info@outposttechnologies.co -d $HOST
 ```
+
+> **The key must be RSA.** certbot's default is ECDSA, and Android's built-in IKEv2
+> client can't read an ECDSA signature: the handshake fails about a second in with
+> `Unrecognized ASN.1 objects for Signature algorithm and Hash`. iOS and macOS accept
+> both, so ECDSA looks fine until an Android phone tries. certbot remembers
+> `--key-type` for renewals. To fix a node that already has ECDSA, see
+> [RUNBOOK-rsa-certificates.md](RUNBOOK-rsa-certificates.md).
 
 Let's Encrypt's current chain is **leaf → YE1 → Root YE → ISRG Root X2 → ISRG
 Root X1**, i.e. **three intermediates** between the leaf and the root phones trust
@@ -201,7 +209,7 @@ swanctl --load-creds >/dev/null 2>&1 || true
 EOF
 chmod 755 /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh
 /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh      # run once now
-ls /etc/swanctl/x509ca/                                   # expect le-chain-00.pem .. le-chain-02.pem
+ls /etc/swanctl/x509ca/                                   # expect le-chain-00.pem and up (one file per intermediate)
 certbot renew --dry-run 2>&1 | grep -E "Congratulations|failed"
 ```
 
