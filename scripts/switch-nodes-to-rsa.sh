@@ -60,12 +60,12 @@ else
   ok "backup in $B"
 
   certbot certonly --standalone --non-interactive --key-type rsa --rsa-key-size 2048 \
-    --cert-name "$HOST" -d "$HOST" --force-renewal > /tmp/certbot-rsa.log 2>&1 \
+    --cert-name "$HOST" -d "$HOST" --force-renewal < /dev/null > /tmp/certbot-rsa.log 2>&1 \
     || { tail -20 /tmp/certbot-rsa.log; fail "certbot failed (log above; old certificate untouched, backup in $B)"; }
   ok "new RSA certificate issued"
 fi
 
-sh /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh || fail "the strongSwan deploy hook failed"
+sh /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh < /dev/null || fail "the strongSwan deploy hook failed"
 ok "installed into strongSwan and reloaded"
 
 S=/etc/swanctl/x509/server.pem
@@ -90,8 +90,11 @@ ok "strongSwan has it loaded, with its private key"
 grep -q '^key_type = rsa' "/etc/letsencrypt/renewal/$HOST.conf" || fail "renewals are not set to RSA"
 ok "renewals stay RSA"
 
-certbot renew --dry-run --cert-name "$HOST" 2>&1 | grep -q 'Congratulations' || fail "the test renewal failed (certbot renew --dry-run)"
+echo "  ..    test renewal against Let's Encrypt's staging servers (can take a few minutes)"
+certbot renew --dry-run --cert-name "$HOST" < /dev/null > /tmp/certbot-dry.log 2>&1
+grep -q 'Congratulations' /tmp/certbot-dry.log || { tail -20 /tmp/certbot-dry.log; fail "the test renewal failed (log above)"; }
 ok "test renewal passes"
+exit 0
 REMOTE_SCRIPT
 
 # Which nodes: all, or those whose hostname starts with an argument.
@@ -108,8 +111,12 @@ for n in "${SELECTED[@]}"; do
   host=${n%% *}; ip=${n##* }
   echo
   echo "=== $host ($ip)"
-  if ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new \
-       "root@$ip" "HOST='$host' bash -s" <<< "$REMOTE"; then
+  # The node-side script goes as the command itself (not on stdin, with -n), so
+  # nothing on the node can read or hold the session's input open, and the
+  # connection ends as soon as the script does.
+  if ssh -n -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new \
+       -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
+       "root@$ip" "HOST='$host' bash -c $(printf '%q' "$REMOTE")"; then
     DONE+=("$host")
   else
     echo
