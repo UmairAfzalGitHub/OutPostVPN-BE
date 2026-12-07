@@ -20,6 +20,22 @@ node; do it at a quiet time anyway.
 
 ---
 
+## Quickest way: the script
+
+`scripts/switch-nodes-to-rsa.sh` does steps 2 to 7 below on every node over SSH, from the
+Mac, and stops at the first node with a problem:
+
+```bash
+bash scripts/switch-nodes-to-rsa.sh            # all six
+bash scripts/switch-nodes-to-rsa.sh fra ams    # just these
+```
+
+A node that is already RSA gets no new certificate, only a reload and the checks, so it is
+safe to re-run. Afterwards, test each node from an Android phone (step 8). The manual steps
+below are for doing one node by hand or understanding what the script does.
+
+---
+
 ## The servers
 
 All six are DigitalOcean droplets. You log in as `root` with the key
