@@ -7,6 +7,8 @@ const {
   setPremium,
   setQuotaOverride,
   getById,
+  grantAdPass,
+  hasAdPass,
 } = require('../services/devices');
 const { quotaFor } = require('../services/quota');
 const { asyncHandler } = require('../middleware/asyncHandler');
@@ -157,6 +159,26 @@ router.post(
     const device = (await setPremium(req.device.id, active)) || current;
     const quota = await quotaFor(device);
     return res.json({ isPremium: device.is_premium, quota });
+  }),
+);
+
+/**
+ * POST /v1/devices/ad-pass — the device watched a rewarded ad, so it may use
+ * Premium servers for a short while. A pass already running is not extended.
+ * Returns: { active, expiresAt }
+ */
+router.post(
+  '/ad-pass',
+  asyncHandler(async (req, res) => {
+    if (!req.device || !req.device.id) {
+      return res.status(401).json({ error: 'Device token required' });
+    }
+    const device = await grantAdPass(req.device.id);
+    if (!device) return res.status(404).json({ error: 'Unknown device' });
+    return res.json({
+      active: hasAdPass(device),
+      expiresAt: device.ad_pass_expires_at ? new Date(device.ad_pass_expires_at).toISOString() : null,
+    });
   }),
 );
 

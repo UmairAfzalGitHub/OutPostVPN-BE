@@ -93,7 +93,37 @@ async function setQuotaOverride(id, bytes) {
   return rows[0] || null;
 }
 
+/** Length of the pass a watched rewarded ad earns. */
+const AD_PASS_MINUTES = Number(process.env.AD_PASS_MINUTES || 15);
+
+/** Does this device hold an unexpired rewarded-ad pass? */
+function hasAdPass(device) {
+  if (!device || !device.ad_pass_expires_at) return false;
+  return new Date(device.ad_pass_expires_at).getTime() > Date.now();
+}
+
+/**
+ * Grant the pass earned by a watched rewarded ad. A pass still running is left
+ * as it is, so watching again cannot stack time. Returns the updated device row,
+ * or null if the id is unknown.
+ * @param {string} id
+ */
+async function grantAdPass(id) {
+  const { rows } = await query(
+    `UPDATE devices
+        SET ad_pass_expires_at = now() + make_interval(mins => $2)
+      WHERE id = $1
+        AND (ad_pass_expires_at IS NULL OR ad_pass_expires_at <= now())
+      RETURNING *`,
+    [id, AD_PASS_MINUTES],
+  );
+  return rows[0] || getById(id);
+}
+
 module.exports = {
+  AD_PASS_MINUTES,
+  hasAdPass,
+  grantAdPass,
   JWT_SECRET,
   signDeviceToken,
   verifyDeviceToken,

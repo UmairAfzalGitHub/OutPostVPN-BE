@@ -68,8 +68,9 @@ router.post(
     await touch(device.id);
 
     // Premium gate.
-    if (server.is_premium && !isPremium(device)) {
-      return res.status(403).json({ error: 'This server requires Premium.' });
+    // A rewarded-ad pass opens Premium servers for a while.
+    if (server.is_premium && !isPremium(device) && !hasAdPass(device)) {
+      return res.status(403).json({ error: 'This server requires Premium.', code: 'premium_required' });
     }
 
     // Quota gate — refuse BEFORE minting a credential if exhausted.
