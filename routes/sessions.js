@@ -3,7 +3,7 @@
 const express = require('express');
 const { query } = require('../db/pool');
 const { asyncHandler } = require('../middleware/asyncHandler');
-const { getById, touch } = require('../services/devices');
+const { getById, touch, hasAdPass } = require('../services/devices');
 const { quotaFor, isExhausted } = require('../services/quota');
 const ikev2 = require('../services/ikev2');
 const { meterSession } = require('../services/usagePoller');
